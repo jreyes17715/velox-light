@@ -9,6 +9,9 @@ interface SalesDetailModalProps {
   onClose: () => void;
   month?: number;
   year?: number;
+  // Rango por defecto (YYYY-MM-DD) para trimestre/semestre; si no vienen se usa el mes
+  desde?: string;
+  hasta?: string;
 }
 
 const statusLabel: Record<string, { label: string; color: string }> = {
@@ -21,13 +24,13 @@ function toDateInput(d: Date) {
   return d.toISOString().slice(0, 10);
 }
 
-export function SalesDetailModal({ userId, isOpen, onClose, month, year }: SalesDetailModalProps) {
+export function SalesDetailModal({ userId, isOpen, onClose, month, year, desde, hasta }: SalesDetailModalProps) {
   const now = new Date();
   const m = month ?? (now.getMonth() + 1);
   const y = year  ?? now.getFullYear();
 
-  const defaultStart = toDateInput(new Date(y, m - 1, 1));
-  const defaultEnd   = toDateInput(new Date(y, m, 0));   // ultimo dia del mes
+  const defaultStart = desde ?? toDateInput(new Date(y, m - 1, 1));
+  const defaultEnd   = hasta ?? toDateInput(new Date(y, m, 0));   // ultimo dia del mes
 
   const [sales,     setSales]     = useState<Sale[]>([]);
   const [total,     setTotal]     = useState(0);
@@ -35,13 +38,20 @@ export function SalesDetailModal({ userId, isOpen, onClose, month, year }: Sales
   const [startDate, setStartDate] = useState(defaultStart);
   const [endDate,   setEndDate]   = useState(defaultEnd);
   const [status,    setStatus]    = useState('');
+  const [orden,     setOrden]     = useState('');
+  const [ordenQ,    setOrdenQ]    = useState('');
+  const [minMonto,  setMinMonto]  = useState('');
+  const [maxMonto,  setMaxMonto]  = useState('');
+  const [totalFilt, setTotalFilt] = useState(0);
+
+  useEffect(() => { const t = setTimeout(() => setOrdenQ(orden.trim()), 350); return () => clearTimeout(t); }, [orden]);
 
   // Reset fechas cuando se abre el modal para un usuario diferente
   useEffect(() => {
     if (isOpen) {
       setStartDate(defaultStart);
       setEndDate(defaultEnd);
-      setStatus('');
+      setStatus(''); setOrden(''); setOrdenQ(''); setMinMonto(''); setMaxMonto('');
     }
   }, [isOpen, userId]);
 
@@ -53,7 +63,7 @@ export function SalesDetailModal({ userId, isOpen, onClose, month, year }: Sales
     if (bothFilled || bothEmpty) {
       fetchSales();
     }
-  }, [isOpen, userId, startDate, endDate, status]);
+  }, [isOpen, userId, startDate, endDate, status, ordenQ, minMonto, maxMonto]);
 
   const fetchSales = async () => {
     setIsLoading(true);
@@ -62,13 +72,18 @@ export function SalesDetailModal({ userId, isOpen, onClose, month, year }: Sales
       if (startDate) params.append('startDate', startDate);
       if (endDate)   params.append('endDate',   endDate);
       if (status)    params.append('status',    status);
+      if (ordenQ)    params.append('q',         ordenQ);
+      if (minMonto)  params.append('minAmount', minMonto);
+      if (maxMonto)  params.append('maxAmount', maxMonto);
 
       const { data } = await api.get<PaginatedResponse<Sale>>(`/sales?${params}`);
       setSales(data.data);
       setTotal(data.total);
+      setTotalFilt(data.totalAmount ?? 0);
     } catch {
       setSales([]);
       setTotal(0);
+      setTotalFilt(0);
     } finally {
       setIsLoading(false);
     }
@@ -116,8 +131,17 @@ export function SalesDetailModal({ userId, isOpen, onClose, month, year }: Sales
             <option value="pending">Pendientes</option>
             <option value="cancelled">Canceladas</option>
           </select>
+          <input type="text" value={orden} onChange={e => setOrden(e.target.value)} placeholder="N.º de orden"
+            className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-32" />
+          <div className="flex items-center gap-1">
+            <input type="number" min={0} placeholder="Monto mín" value={minMonto} onChange={e => setMinMonto(e.target.value)}
+              className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm w-24" />
+            <span className="text-gray-300">–</span>
+            <input type="number" min={0} placeholder="Máx" value={maxMonto} onChange={e => setMaxMonto(e.target.value)}
+              className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm w-20" />
+          </div>
           <button
-            onClick={() => { setStartDate(''); setEndDate(''); setStatus(''); }}
+            onClick={() => { setStartDate(''); setEndDate(''); setStatus(''); setOrden(''); setOrdenQ(''); setMinMonto(''); setMaxMonto(''); }}
             className="text-xs text-gray-400 hover:text-pink-600 underline ml-auto"
           >
             Ver todo
@@ -130,7 +154,7 @@ export function SalesDetailModal({ userId, isOpen, onClose, month, year }: Sales
             <div className="flex items-center justify-center py-12 text-gray-400">Cargando...</div>
           ) : sales.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-gray-400 gap-1">
-              <span>Sin compras en el periodo</span>
+              <span>{ordenQ || minMonto || maxMonto || status ? 'Sin compras con esos filtros' : 'Sin compras en el periodo'}</span>
               <span className="text-xs">
                 {startDate && endDate ? `${startDate} al ${endDate}` : 'ninguna encontrada'}
               </span>
@@ -178,7 +202,7 @@ export function SalesDetailModal({ userId, isOpen, onClose, month, year }: Sales
           <span>{total} compras encontradas</span>
           {sales.length > 0 && (
             <span className="font-semibold text-gray-700">
-              Total: {sales.reduce((s, v) => s + v.amount, 0).toLocaleString('es-DO', { style: 'currency', currency: 'DOP', maximumFractionDigits: 0 })}
+              Total: {totalFilt.toLocaleString('es-DO', { style: 'currency', currency: 'DOP', maximumFractionDigits: 0 })}
             </span>
           )}
         </div>

@@ -4,6 +4,7 @@ import axios from 'axios';
 import { useAuthStore } from '../../store/authStore';
 import { useAuth } from '../../hooks/useAuth';
 import api from '../../utils/api';
+import logoVisionRosa from '../../assets/logo-vision-rosa.png';
 
 // Endpoint de WordPress (Mary Kay DO) — se llama DIRECTO desde el navegador,
 // no a través de nuestro backend. Esto evita que el Anti-Bot AI de SiteGround
@@ -96,7 +97,7 @@ export function LoginPage() {
       if (ok) {
         // Leer el usuario recién seteado para redirigir según rol
         const { user: loggedUser } = useAuthStore.getState();
-        navigate(loggedUser?.isSuperAdmin ? '/superadmin' : '/dashboard');
+        navigate(loggedUser?.isSuperAdmin || loggedUser?.role === 'empleado' ? '/superadmin' : '/dashboard');
       } else {
         setError('Usuario no encontrado en el sistema. Contacta al administrador.');
       }
@@ -117,12 +118,9 @@ export function LoginPage() {
     <div className="min-h-screen bg-gradient-to-br from-pink-50 to-pink-100 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-xl p-10 w-full max-w-md">
 
-        {/* Logo */}
+        {/* Logo Visión Rosa */}
         <div className="text-center mb-8">
-          <div className="w-20 h-20 bg-pink-600 rounded-full flex items-center justify-center mx-auto mb-4">
-            <span className="text-white text-3xl font-bold">MK</span>
-          </div>
-          <h1 className="text-2xl font-bold text-gray-800">Mary Kay</h1>
+          <img src={logoVisionRosa} alt="Visión Rosa" className="w-56 max-w-full h-auto mx-auto mb-4" />
           <p className="text-gray-500 mt-1">Producción de Consultoras · República Dominicana</p>
         </div>
 

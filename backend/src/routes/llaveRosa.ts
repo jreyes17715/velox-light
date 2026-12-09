@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { authenticateJWT } from '../middleware/auth';
 import { prisma } from '../utils/prisma';
 import { AuthRequest } from '../types';
+import { requireModulo } from '../utils/permissions';
 import { getLlaveRosaConfig, saveLlaveRosaConfig } from '../utils/llaveRosaConfig';
 
 const router = Router();
@@ -14,14 +15,18 @@ const router = Router();
 // app (ver backend/src/routes/superadmin.ts /overview): produccion de UNIDAD
 // (la directora + sus subordinadas), Sale.amount ya viene filtrado a
 // "Seccion 1" desde el sync (ver ONLY_SECTION_1_PRODUCTS en constants.ts),
-// se le restan las notas de credito del mismo periodo, y Neta = Bruta / 1.18.
+// se le restan las notas de credito del mismo periodo. A diferencia del
+// resto de la app, aqui las metas de Llave Rosa se comparan contra la
+// produccion BRUTA (sin dividir entre ITBIS) -- cambiado 04-sep-2026 a
+// pedido de Padrino, para que a las directoras les cuente el monto completo
+// sin restarles el ITBIS.
 //
 // Lo que SIGUE sin una fuente real (no hay tabla de inscripcion/nivel en el
 // schema todavia) y por eso se resuelve con una heuristica sobre el propio
 // historial de ventas, documentada en cada punto:
 //   - NIVEL (A o B): normalmente lo asigna la administracion al inscribir a
 //     la directora. Aqui se INFIERE del ultimo trimestre completo real: si
-//     su produccion neta de unidad de ese trimestre alcanza el umbral de
+//     su produccion bruta de unidad de ese trimestre alcanza el umbral de
 //     calificacion del Nivel B, se le asigna B; si no, A. Esto es solo un
 //     nivel SUGERIDO -- falta el flujo real de inscripcion administrativa.
 //   - FASE (calificacion / mantenimiento): el reglamento dice que empieza al
@@ -44,8 +49,6 @@ const router = Router();
 // Las FOTOS de los vehiculos SI son reales y administrables desde ahora
 // (ver GET/PUT /config, guardadas en backend/data/llaveRosaConfig.json).
 // ============================================================================
-
-const ITBIS = 1.18;
 
 type Nivel = 'A' | 'B';
 
@@ -98,7 +101,21 @@ interface LlaveRosaStatus {
     proximaEvaluacion: string;
     montoFaltanteTrimestral: number;
   };
-  historicoMensual: { mes: string; ventaNetaMes: number; ventaNetaAcumulada: number }[];
+  historicoMensual: { mes: string; ventaBrutaMes: number; ventaBrutaAcumulada: number; metaAcumulada: number | null }[];
+  // Fecha de inicio del proceso (YYYY-MM-DD) que ingreso la directora, o null.
+  inicio: string | null;
+  // Avance acumulado desde el inicio: la meta mensual (constante) se suma mes
+  // a mes y se compara contra lo producido desde esa fecha. null sin inicio.
+  progresoAcumulado: {
+    desde: string;            // YYYY-MM-DD (fecha ingresada)
+    mesesTranscurridos: number; // incluye el mes de inicio y el mes en curso
+    metaMensual: number;
+    metaAcumulada: number;
+    actualAcumulado: number;
+    pct: number;
+    faltante: number;
+    fueraDeRango: boolean;    // el inicio es anterior a los ~24 meses de historial consultado
+  } | null;
   badge: Badge;
 }
 
@@ -111,24 +128,54 @@ function seededRandom(seed: string): number {
   return ((h >>> 0) % 100000) / 100000;
 }
 
+// ─── Periodos FIJOS de Llave Rosa (27-nov-2026, pedido de Padrino) ─────────
+// El ciclo de Llave Rosa EMPIEZA EN JULIO (solo Llave Rosa):
+//   T1 Jul-Sep, T2 Oct-Dic, T3 Ene-Mar, T4 Abr-Jun.
+//   S1 Jul-Dic, S2 Ene-Jun.  Ciclo = Jul(Y) - Jun(Y+1), etiquetado "Y-(Y+1)".
+// (Consultoras Estrella y Reportes SIGUEN con el año Mary Kay Dic-Nov.)
+// Todo se calcula con indice absoluto de mes (año*12 + mes0).
+const idxOf = (d: Date) => d.getFullYear() * 12 + d.getMonth();
+
+// Indice de inicio del trimestre (Jul/Oct/Ene/Abr) que contiene el indice de mes "idx"
+function quarterStartIdx(idx: number): number {
+  return Math.floor(idx / 3) * 3;
+}
+
+// Semestre: Ene-Jun o Jul-Dic
+function semesterStartIdx(idx: number): number {
+  return Math.floor(idx / 6) * 6;
+}
+
+function idxMonth(idx: number) { return ((idx % 12) + 12) % 12; }
+
+// Etiqueta del ciclo (julio a junio) al que pertenece un indice de mes: "2026-27"
+function cicloLabel(startIdx: number): string {
+  const m = idxMonth(startIdx);
+  const y = Math.floor(startIdx / 12);
+  const y0 = m >= 6 ? y : y - 1; // ciclo arranca en el julio anterior (o actual)
+  return `${y0}-${String((y0 + 1) % 100).padStart(2, '0')}`;
+}
+
 function getQuarterInfo(date: Date) {
-  const month = date.getMonth();
-  const q = Math.floor(month / 3) + 1;
-  const year = date.getFullYear();
-  const startMonth = (q - 1) * 3;
-  const label = `Q${q} ${year} (${MONTH_NAMES[startMonth]} - ${MONTH_NAMES[startMonth + 2]})`;
-  const nextQuarterStartMonth = (startMonth + 3) % 12;
-  const nextQuarterYear = startMonth + 3 >= 12 ? year + 1 : year;
-  const proximaEvaluacion = `${MONTH_NAMES_FULL[nextQuarterStartMonth]} ${nextQuarterYear}`;
-  return { q, year, startMonth, label, proximaEvaluacion };
+  const startIdx = quarterStartIdx(idxOf(date));
+  const startMonth = idxMonth(startIdx);
+  const endMonth = idxMonth(startIdx + 2);
+  const year = Math.floor(startIdx / 12);
+  const q = ((startMonth - 6 + 12) % 12) / 3 + 1; // Jul=1, Oct=2, Ene=3, Abr=4
+  const label = `T${q} ${cicloLabel(startIdx)} (${MONTH_NAMES[startMonth]} - ${MONTH_NAMES[endMonth]})`;
+  const nextIdx = startIdx + 3;
+  const proximaEvaluacion = `${MONTH_NAMES_FULL[idxMonth(nextIdx)]} ${Math.floor(nextIdx / 12)}`;
+  return { q, year, startIdx, label, proximaEvaluacion };
 }
 
 function getSemesterInfo(date: Date) {
-  const month = date.getMonth();
-  const year = date.getFullYear();
-  const isFirstHalf = month < 6;
-  const label = isFirstHalf ? `Ene - Jun ${year}` : `Jul - Dic ${year}`;
-  return { label, startMonth: isFirstHalf ? 0 : 6 };
+  const startIdx = semesterStartIdx(idxOf(date));
+  const s = idxMonth(startIdx);
+  const year = Math.floor(startIdx / 12);
+  const label = s === 6
+    ? `S1 ${cicloLabel(startIdx)} (Jul - Dic)`
+    : `S2 ${cicloLabel(startIdx)} (Ene - Jun)`;
+  return { label, startIdx, year };
 }
 
 function daysRemainingInMonth(date: Date): number {
@@ -143,14 +190,11 @@ function monthKey(y: number, mZeroBased: number): string {
 // Claves de mes (YYYY-MM) de un trimestre, relativo a "now". offset 0 = trimestre
 // en curso, -1 = trimestre completo anterior, -2 = el anterior a ese, etc.
 function quarterMonthKeys(now: Date, offset: number): string[] {
-  const currentQStart = Math.floor(now.getMonth() / 3) * 3; // 0,3,6,9
-  const baseIdx = now.getFullYear() * 12 + currentQStart + offset * 3;
+  const baseIdx = quarterStartIdx(idxOf(now)) + offset * 3;
   const keys: string[] = [];
   for (let i = 0; i < 3; i++) {
     const idx = baseIdx + i;
-    const y = Math.floor(idx / 12);
-    const m = ((idx % 12) + 12) % 12;
-    keys.push(monthKey(y, m));
+    keys.push(monthKey(Math.floor(idx / 12), idxMonth(idx)));
   }
   return keys;
 }
@@ -164,7 +208,7 @@ function sumMonths(monthBruta: Map<string, number>, keys: string[]): number {
 // (Sale.amount - notas de credito del periodo, ya sin dividir entre ITBIS).
 // oldestMonthKey: el mes mas antiguo realmente cubierto por la consulta
 // (para no contar como "incumplidos" trimestres fuera del rango consultado).
-function computeLlaveRosaStatus(
+export function computeLlaveRosaStatus(
   sapUserId: string,
   name: string,
   unitName: string | null,
@@ -173,17 +217,18 @@ function computeLlaveRosaStatus(
   now: Date,
   premioOverride?: 'auto' | 'efectivo',
   nivelOverride?: Nivel,
+  inicioDate?: Date | null,
 ): LlaveRosaStatus {
   const { label: quarterLabel, proximaEvaluacion } = getQuarterInfo(now);
-  const { label: semestreLabel, startMonth: semestreStartMonth } = getSemesterInfo(now);
+  const { label: semestreLabel, startIdx: semestreStartIdx0 } = getSemesterInfo(now);
 
-  const quarterNeta = (offset: number) => sumMonths(monthBruta, quarterMonthKeys(now, offset)) / ITBIS;
+  const quarterBruta = (offset: number) => sumMonths(monthBruta, quarterMonthKeys(now, offset));
   const quarterFullyInRange = (offset: number) => quarterMonthKeys(now, offset)[0] >= oldestMonthKey;
 
   // 1) Nivel sugerido: segun el ultimo trimestre COMPLETO real (offset -1).
   //    Si no hay trimestre completo dentro del rango consultado, usa el
   //    trimestre en curso (offset 0) como mejor estimado disponible.
-  const nivelBase = quarterFullyInRange(-1) ? quarterNeta(-1) : quarterNeta(0);
+  const nivelBase = quarterFullyInRange(-1) ? quarterBruta(-1) : quarterBruta(0);
   const nivelSugerido: Nivel = nivelBase >= NIVELES.B.calificacion.trimestral ? 'B' : 'A';
   // nivelOverride permite "previsualizar" la vista completa como si estuviera
   // apuntando al otro nivel (ej: una directora en Nivel A viendo que le
@@ -198,7 +243,7 @@ function computeLlaveRosaStatus(
   let racha = 0;
   for (let offset = -1; offset >= -8; offset--) {
     if (!quarterFullyInRange(offset)) break;
-    if (quarterNeta(offset) >= cfg.calificacion.trimestral) racha++;
+    if (quarterBruta(offset) >= cfg.calificacion.trimestral) racha++;
     else break;
   }
 
@@ -211,11 +256,12 @@ function computeLlaveRosaStatus(
   const metaTrimestral = fase === 'mantenimiento' ? cfg.mantenimiento.trimestral : cfg.calificacion.trimestral;
   const metaSemestral  = cfg.calificacion.semestral;
 
-  // 4) Produccion real del mes/trimestre/semestre en curso.
-  const actualMensual    = (monthBruta.get(monthKey(now.getFullYear(), now.getMonth())) ?? 0) / ITBIS;
-  const actualTrimestral = quarterNeta(0);
-  const semestreKeys = Array.from({ length: now.getMonth() - semestreStartMonth + 1 }, (_, i) => monthKey(now.getFullYear(), semestreStartMonth + i));
-  const actualSemestral = sumMonths(monthBruta, semestreKeys) / ITBIS;
+  // 4) Produccion real del mes/trimestre/semestre en curso (BRUTA, sin
+  //    dividir entre ITBIS -- ver comentario al inicio del archivo).
+  const actualMensual    = monthBruta.get(monthKey(now.getFullYear(), now.getMonth())) ?? 0;
+  const actualTrimestral = quarterBruta(0);
+  const semestreKeys = Array.from({ length: idxOf(now) - semestreStartIdx0 + 1 }, (_, i) => monthKey(Math.floor((semestreStartIdx0 + i) / 12), idxMonth(semestreStartIdx0 + i)));
+  const actualSemestral = sumMonths(monthBruta, semestreKeys);
 
   const pctMensual    = metaMensual    > 0 ? Math.round((actualMensual / metaMensual) * 100)       : 0;
   const pctTrimestral = metaTrimestral > 0 ? Math.round((actualTrimestral / metaTrimestral) * 100) : 0;
@@ -257,14 +303,49 @@ function computeLlaveRosaStatus(
     else badge = 'incumplida';
   }
 
-  // Historico mensual real (venta neta), acumulado desde Enero del anio actual.
-  const mesesHastaAhora = now.getMonth() + 1;
+  // Historico mensual real (venta bruta). Sin fecha de inicio: acumulado desde
+  // Enero del anio actual (comportamiento anterior). Con fecha de inicio: desde
+  // el mes de inicio hasta el mes en curso, con la meta mensual (constante)
+  // sumada mes a mes para poder comparar el avance contra lo que "deberia"
+  // llevar acumulado.
+  const nowIdx = now.getFullYear() * 12 + now.getMonth();
+  const [oldY, oldM] = oldestMonthKey.split('-').map(Number);
+  const oldestIdx = oldY * 12 + (oldM - 1);
+  const inicioIdxRaw = inicioDate ? inicioDate.getUTCFullYear() * 12 + inicioDate.getUTCMonth() : null;
+  const usaInicio = inicioIdxRaw !== null && inicioIdxRaw <= nowIdx;
+  const startIdx = usaInicio ? Math.max(inicioIdxRaw as number, oldestIdx) : now.getFullYear() * 12;
+
   const historicoMensual: LlaveRosaStatus['historicoMensual'] = [];
   let acumulado = 0;
-  for (let m = 1; m <= mesesHastaAhora; m++) {
-    const valorMes = (monthBruta.get(monthKey(now.getFullYear(), m - 1)) ?? 0) / ITBIS;
+  for (let idx = startIdx; idx <= nowIdx; idx++) {
+    const y = Math.floor(idx / 12);
+    const m = idx % 12;
+    const valorMes = monthBruta.get(monthKey(y, m)) ?? 0;
     acumulado += valorMes;
-    historicoMensual.push({ mes: `${MONTH_NAMES[m - 1]} ${now.getFullYear()}`, ventaNetaMes: Math.round(valorMes), ventaNetaAcumulada: Math.round(acumulado) });
+    historicoMensual.push({
+      mes: `${MONTH_NAMES[m]} ${y}`,
+      ventaBrutaMes: Math.round(valorMes),
+      ventaBrutaAcumulada: Math.round(acumulado),
+      metaAcumulada: usaInicio ? metaMensual * (idx - startIdx + 1) : null,
+    });
+  }
+
+  let progresoAcumulado: LlaveRosaStatus['progresoAcumulado'] = null;
+  if (usaInicio && inicioDate) {
+    const meses = nowIdx - startIdx + 1;
+    // Meta SEMESTRAL (6 meses de meta mensual constante), no la de los meses transcurridos
+    // (19-oct-2026, pedido Padrino: antes mostraba 3 meses = igual a la trimestral).
+    const metaAcumulada = metaMensual * 6;
+    progresoAcumulado = {
+      desde: inicioDate.toISOString().slice(0, 10),
+      mesesTranscurridos: meses,
+      metaMensual,
+      metaAcumulada,
+      actualAcumulado: Math.round(acumulado),
+      pct: metaAcumulada > 0 ? Math.round((acumulado / metaAcumulada) * 100) : 0,
+      faltante: Math.max(Math.round(metaAcumulada - acumulado), 0),
+      fueraDeRango: (inicioIdxRaw as number) < oldestIdx,
+    };
   }
 
   return {
@@ -292,6 +373,8 @@ function computeLlaveRosaStatus(
       montoFaltanteTrimestral: Math.max(Math.round(metaTrimestral - actualTrimestral), 0),
     },
     historicoMensual,
+    inicio: inicioDate ? inicioDate.toISOString().slice(0, 10) : null,
+    progresoAcumulado,
     badge,
   };
 }
@@ -308,7 +391,7 @@ function rangeStart(now: Date): Date {
   return new Date(now.getFullYear(), now.getMonth() - RANGE_MONTHS_BACK, 1);
 }
 
-async function getUnitSapIds(dir: { id: string; sapUserId: string }): Promise<string[]> {
+export async function getUnitSapIds(dir: { id: string; sapUserId: string }): Promise<string[]> {
   // id: { not: dir.id } -- salvaguarda: evita contar a la directora dos veces
   // si algun dato viejo de sync la dejo con supervisorId = su propio id (ver
   // fix en syncService.ts, paso 5 de asignacion de supervisoras).
@@ -316,7 +399,7 @@ async function getUnitSapIds(dir: { id: string; sapUserId: string }): Promise<st
   return [dir.sapUserId, ...miembros.map(m => m.sapUserId)];
 }
 
-async function buildMonthBruta(sapIds: string[], now: Date): Promise<{ monthBruta: Map<string, number>; oldestMonthKey: string }> {
+export async function buildMonthBruta(sapIds: string[], now: Date): Promise<{ monthBruta: Map<string, number>; oldestMonthKey: string }> {
   const start = rangeStart(now);
   const end   = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
@@ -326,7 +409,7 @@ async function buildMonthBruta(sapIds: string[], now: Date): Promise<{ monthBrut
       select: { saleDate: true, amount: true },
     }),
     prisma.creditNote.findMany({
-      where: { userId: { in: sapIds }, docDate: { gte: start, lt: end }, cancelled: false },
+      where: { userId: { in: sapIds }, docDate: { gte: start, lt: end }, cancelled: false, excluidoManual: false },
       select: { docDate: true, amount: true },
     }),
   ]);
@@ -368,7 +451,7 @@ router.get('/me', authenticateJWT, async (req: AuthRequest, res: Response) => {
     // ?nivel=A|B -- permite "previsualizar" el panel completo como si la meta
     // fuera el otro nivel (usado por el toggle "Premios por Nivel" del frontend).
     const nivelOverride = req.query.nivel === 'A' || req.query.nivel === 'B' ? req.query.nivel : undefined;
-    const data = computeLlaveRosaStatus(user.sapUserId, user.name, user.unitName ?? null, monthBruta, oldestMonthKey, now, premioOverride, nivelOverride);
+    const data = computeLlaveRosaStatus(user.sapUserId, user.name, user.unitName ?? null, monthBruta, oldestMonthKey, now, premioOverride, nivelOverride, user.llaveRosaInicio);
     res.json(data);
   } catch (error) {
     res.status(500).json({ error: String(error) });
@@ -378,15 +461,12 @@ router.get('/me', authenticateJWT, async (req: AuthRequest, res: Response) => {
 // GET /api/llaverosa/ranking -- vista Super Admin: todas las directoras
 router.get('/ranking', authenticateJWT, async (req: AuthRequest, res: Response) => {
   try {
-    if (!req.user?.isSuperAdmin) {
-      res.status(403).json({ error: 'Acceso restringido a Super Admin' });
-      return;
-    }
+    if (!requireModulo(req, res, ['llaverosa'])) return;
 
     const now = new Date();
     const directoras = await prisma.user.findMany({
       where: { role: 'directora' },
-      select: { id: true, sapUserId: true, name: true, unitName: true },
+      select: { id: true, sapUserId: true, name: true, unitName: true, llaveRosaInicio: true },
       orderBy: { name: 'asc' },
     });
 
@@ -403,7 +483,7 @@ router.get('/ranking', authenticateJWT, async (req: AuthRequest, res: Response) 
         select: { userId: true, saleDate: true, amount: true },
       }),
       prisma.creditNote.findMany({
-        where: { userId: { in: allSapIds }, docDate: { gte: start, lt: end }, cancelled: false },
+        where: { userId: { in: allSapIds }, docDate: { gte: start, lt: end }, cancelled: false, excluidoManual: false },
         select: { userId: true, docDate: true, amount: true },
       }),
     ]);
@@ -443,7 +523,7 @@ router.get('/ranking', authenticateJWT, async (req: AuthRequest, res: Response) 
         }
         monthBruta.set(k, Math.max(0, salesSum - creditSum));
       }
-      return computeLlaveRosaStatus(dir.sapUserId, dir.name, dir.unitName, monthBruta, oldestMonthKey, now, premioPreferencias[dir.sapUserId]);
+      return computeLlaveRosaStatus(dir.sapUserId, dir.name, dir.unitName, monthBruta, oldestMonthKey, now, premioPreferencias[dir.sapUserId], undefined, dir.llaveRosaInicio);
     });
 
     data.sort((a, b) => b.metas.trimestral.pct - a.metas.trimestral.pct);
@@ -459,6 +539,61 @@ router.get('/ranking', authenticateJWT, async (req: AuthRequest, res: Response) 
       enRiesgo: data.filter(d => d.badge === 'en_riesgo' || d.badge === 'incumplida').length,
       directoras: data,
     });
+  } catch (error) {
+    res.status(500).json({ error: String(error) });
+  }
+});
+
+// PUT /api/llaverosa/inicio -- la directora ingresa la fecha en que inicio su
+// proceso (body: { fecha: 'YYYY-MM-DD' | null }). null = borrarla. Un Super
+// Admin tambien puede fijarla a otra directora pasando { sapUserId }.
+router.put('/inicio', authenticateJWT, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const { fecha, sapUserId } = (req.body ?? {}) as { fecha?: string | null; sapUserId?: string };
+
+    let targetId = user.id;
+    if (sapUserId && sapUserId !== user.sapUserId) {
+      if (!user.isSuperAdmin) {
+        res.status(403).json({ error: 'Solo un Super Admin puede cambiar la fecha de otra directora' });
+        return;
+      }
+      const t = await prisma.user.findUnique({ where: { sapUserId }, select: { id: true, role: true } });
+      if (!t || t.role !== 'directora') {
+        res.status(404).json({ error: 'Directora no encontrada' });
+        return;
+      }
+      targetId = t.id;
+    } else if (user.role !== 'directora') {
+      res.status(403).json({ error: 'Llave Rosa es exclusivo para Directoras' });
+      return;
+    }
+
+    let value: Date | null = null;
+    if (fecha !== null && fecha !== undefined) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+        res.status(400).json({ error: 'La fecha debe tener formato YYYY-MM-DD' });
+        return;
+      }
+      // Mediodia UTC para que la fecha no se corra de dia por zona horaria
+      value = new Date(`${fecha}T12:00:00.000Z`);
+      if (isNaN(value.getTime())) {
+        res.status(400).json({ error: 'Fecha invalida' });
+        return;
+      }
+      const now = new Date();
+      if (value.getUTCFullYear() * 12 + value.getUTCMonth() > now.getFullYear() * 12 + now.getMonth()) {
+        res.status(400).json({ error: 'La fecha de inicio no puede ser de un mes futuro' });
+        return;
+      }
+      if (value.getUTCFullYear() < 2015) {
+        res.status(400).json({ error: 'Fecha fuera de rango' });
+        return;
+      }
+    }
+
+    await prisma.user.update({ where: { id: targetId }, data: { llaveRosaInicio: value } });
+    res.json({ ok: true, inicio: value ? value.toISOString().slice(0, 10) : null });
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }

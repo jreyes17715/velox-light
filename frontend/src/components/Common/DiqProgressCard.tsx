@@ -59,7 +59,7 @@ export function DiqProgressCard({ diq }: { diq: DiqProgress }) {
   const consultorasMet     = kpis.consultoras.activas >= kpis.consultoras.meta;
   const todoOk = produccionAprobada && consultorasMet;
 
-  const faltaAcumulado   = Math.max(0, kpis.produccion.meta - kpis.produccion.neta);
+  const faltaAcumulado   = Math.max(0, kpis.produccion.meta - kpis.produccion.bruta);
   const faltaConsultoras = Math.max(0, kpis.consultoras.meta - kpis.consultoras.activas);
 
   const riesgo = !todoOk && diq.diasRestantes <= 30;
@@ -80,10 +80,10 @@ export function DiqProgressCard({ diq }: { diq: DiqProgress }) {
 
       <div className="space-y-4">
         <DiqBar
-          label={`Produccion neta acumulada (3 meses, minimo ${fmt(kpis.produccion.metaMensual)}/mes)`}
-          current={kpis.produccion.neta}
+          label={`Produccion bruta acumulada (3 meses, minimo ${fmt(kpis.produccion.metaMensual)}/mes)`}
+          current={kpis.produccion.bruta}
           target={kpis.produccion.meta}
-          currentLabel={`${fmt(kpis.produccion.neta)} / ${fmt(kpis.produccion.meta)}`}
+          currentLabel={`${fmt(kpis.produccion.bruta)} / ${fmt(kpis.produccion.meta)}`}
         />
 
         {/* Desglose mensual -- cada mes debe llegar al minimo por separado */}
@@ -99,7 +99,7 @@ export function DiqProgressCard({ diq }: { diq: DiqProgress }) {
               <div key={`${m.year}-${m.month}`}
                 className={`rounded-lg p-2 text-center border ${m.cumpleMinimo ? 'bg-green-50 border-green-100' : 'bg-red-50 border-red-100'}`}>
                 <p className="text-[10px] font-semibold text-gray-600">{MONTHS_SHORT[m.month - 1]}</p>
-                <p className={`text-[11px] font-bold ${m.cumpleMinimo ? 'text-green-700' : 'text-red-600'}`}>{fmt(m.neta)}</p>
+                <p className={`text-[11px] font-bold ${m.cumpleMinimo ? 'text-green-700' : 'text-red-600'}`}>{fmt(m.bruta)}</p>
               </div>
             ))}
           </div>
@@ -131,7 +131,7 @@ export function DiqProgressCard({ diq }: { diq: DiqProgress }) {
           {!kpis.produccion.cumpleAcumulado && (
             <p className="text-xs text-gray-600">
               <I icon="fa-solid fa-circle-exclamation" className="text-amber-500 mr-1" />
-              {fmt(faltaAcumulado)} en produccion neta acumulada
+              {fmt(faltaAcumulado)} en produccion bruta acumulada
             </p>
           )}
           {!consultorasMet && (

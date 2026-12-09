@@ -269,7 +269,7 @@ export default function DIQPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4">
                   <KPIBar label="Consultoras activas" value={diq.kpis.consultoras.activas}
                     meta={diq.kpis.consultoras.meta} pct={diq.kpis.consultoras.pct} fmt={n => `${n}`} />
-                  <KPIBar label="Produccion acumulada" value={diq.kpis.produccion.neta}
+                  <KPIBar label="Produccion acumulada" value={diq.kpis.produccion.bruta}
                     meta={diq.kpis.produccion.meta} pct={diq.kpis.produccion.pct} fmt={fmt} />
                   <KPIBar label="Nuevas iniciaciones" value={diq.kpis.iniciaciones.total}
                     meta={diq.kpis.iniciaciones.meta} pct={diq.kpis.iniciaciones.pct} fmt={n => `${n}`} />
@@ -283,12 +283,12 @@ export default function DIQPage() {
                         <p className="text-xl font-bold text-gray-800">{diq.kpis.consultoras.total}</p>
                       </div>
                       <div className="bg-gray-50 rounded-lg p-3">
-                        <p className="text-xs text-gray-500">Prod. bruta acumulada</p>
-                        <p className="text-lg font-bold text-gray-800">{fmt(diq.kpis.produccion.bruta)}</p>
+                        <p className="text-xs text-gray-500">Prod. bruta acumulada (base DEC)</p>
+                        <p className="text-lg font-bold text-pink-700">{fmt(diq.kpis.produccion.bruta)}</p>
                       </div>
                       <div className="bg-gray-50 rounded-lg p-3">
-                        <p className="text-xs text-gray-500">Prod. neta acumulada</p>
-                        <p className="text-lg font-bold text-pink-700">{fmt(diq.kpis.produccion.neta)}</p>
+                        <p className="text-xs text-gray-500">Prod. neta (informativa)</p>
+                        <p className="text-lg font-bold text-gray-800">{fmt(diq.kpis.produccion.neta)}</p>
                       </div>
                     </div>
 
@@ -313,7 +313,7 @@ export default function DIQPage() {
                               <p className="text-xs font-semibold text-gray-600">{MES_NOMBRE[m.month - 1]} {m.year}</p>
                               <i className={`fa-solid ${m.cumpleMinimo ? 'fa-circle-check text-green-500' : 'fa-circle-xmark text-red-400'} text-sm`} aria-hidden="true" />
                             </div>
-                            <p className={`text-sm font-bold mt-1 ${m.cumpleMinimo ? 'text-green-700' : 'text-red-600'}`}>{fmt(m.neta)}</p>
+                            <p className={`text-sm font-bold mt-1 ${m.cumpleMinimo ? 'text-green-700' : 'text-red-600'}`}>{fmt(m.bruta)}</p>
                           </div>
                         ))}
                       </div>

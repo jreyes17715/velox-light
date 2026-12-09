@@ -22,6 +22,7 @@ interface ManualInvoice {
   DocEntry: number;
   DocNum: number;
   CardCode: string;
+  CardName?: string;
   DocDate: string;
   DocTotal: number;
   Cancelled: string; // 'tYES' | 'tNO'
@@ -128,12 +129,30 @@ router.get('/sync/logs', async (_req: Request, res: Response) => {
 // isManualInvoice=true (para poder distinguirla en los historiales de ventas).
 // Pegar el mismo DocNum de nuevo actualiza la misma fila en vez de duplicarla.
 //
-// Nota: DocNum se reinicia cada año fiscal en SAP B1 (a diferencia de DocEntry,
-// que es unico siempre), asi que en teoria podria haber mas de una factura con
-// el mismo DocNum en años distintos. Si el filtro devuelve mas de un resultado,
-// se marca como error en vez de adivinar cual es.
+// Nota (confirmado 08-sep-2026 con un caso real: DocNum=12 le pertenece a la
+// vez a una Factura normal de dic-2025 y a una Nota de Debito de ago-2026):
+// el DocNum de SAP NO es unico -- Facturas y Notas de Debito comparten la
+// misma tabla (OINV/INV1, mismo endpoint /Invoices) pero usan series de
+// numeracion separadas que se pisan entre si en el mismo DocNum. Por eso el
+// filtro busca `DocNum eq X OR DocEntry eq X` en una sola pasada: cubre el
+// caso normal (X es un DocNum) Y el caso de desambiguacion (X es el DocEntry
+// que el usuario pego despues de que un DocNum le diera error de ambiguedad).
+// Si hay mas de un resultado, se prioriza el que tenga DocEntry === X exacto
+// (DocEntry si es unico siempre) -- si ninguno coincide exacto, sigue siendo
+// ambiguo y se marca como error en vez de adivinar cual es.
+//
+// forzarSeccion1 (agregado 08-sep-2026, caso Nota de Debito DocEntry 3616
+// con item 10244579 fuera del catalogo Seccion 1, monto calculado en RD$0):
+// interruptor EXCEPCIONAL que aplica a todo el batch de esta llamada -- si
+// viene en true, se ignora el filtro de "solo lineas Seccion 1" y se cuentan
+// TODAS las lineas de la factura/nota como si fueran Seccion 1. Pensado para
+// casos puntuales donde una Nota de Debito (u otro documento fuera de lo
+// normal) debe contarle produccion completa a la directora aunque su
+// clasificacion de articulo en SAP no lo permita por el flujo normal. No
+// debería usarse seguido -- si un ItemCode deberia ser Seccion 1 siempre,
+// lo correcto es corregir su Properties1 en SAP, no forzarlo aqui cada vez.
 router.post('/invoices/manual', async (req: Request, res: Response) => {
-  const { docNums } = req.body as { docNums?: unknown };
+  const { docNums, forzarSeccion1 } = req.body as { docNums?: unknown; forzarSeccion1?: unknown };
 
   if (!Array.isArray(docNums) || docNums.length === 0) {
     res.status(400).json({ error: 'docNums (array de numeros) es requerido' });
@@ -146,28 +165,40 @@ router.post('/invoices/manual', async (req: Request, res: Response) => {
     res.status(400).json({ error: 'docNums no tiene numeros validos' });
     return;
   }
+  const forzar = forzarSeccion1 === true;
 
-  logger.info(`ADMIN: agregando facturas manuales, DocNum=${entries.join(',')}`);
+  logger.info(`ADMIN: agregando facturas manuales, DocNum=${entries.join(',')}${forzar ? ' (forzando Seccion 1 completa)' : ''}`);
 
   const section1Codes = await fetchSection1ItemCodes();
-  const agregadas: Array<{ docNum: number; sapOrderId: string; userId: string; userName: string; amount: number }> = [];
+  const agregadas: Array<{ docNum: number; docEntry: number; sapDocNum: number; sapCardName: string | null; docDate: string; sapOrderId: string; userId: string; userName: string; amount: number }> = [];
   const errores: Array<{ docNum: number; error: string }> = [];
 
   for (const docNum of entries) {
     try {
       const data = await sapGet<{ value: ManualInvoice[] }>('/Invoices', {
-        $filter: `DocNum eq ${docNum}`,
-        $select: 'DocEntry,DocNum,CardCode,DocDate,DocTotal,Cancelled,DocumentLines',
+        $filter: `DocNum eq ${docNum} or DocEntry eq ${docNum}`,
+        $select: 'DocEntry,DocNum,CardCode,CardName,DocDate,DocTotal,Cancelled,DocumentLines',
       });
       if (!data.value || data.value.length === 0) {
         errores.push({ docNum, error: 'No encontrada en SAP (/Invoices)' });
         continue;
       }
-      if (data.value.length > 1) {
-        errores.push({ docNum, error: `Hay ${data.value.length} facturas con ese DocNum (numeracion repetida entre años) -- pega el DocEntry en su lugar para este caso` });
-        continue;
+      let invoice: ManualInvoice;
+      if (data.value.length === 1) {
+        invoice = data.value[0];
+      } else {
+        // Ambiguo por DocNum (Facturas y Notas de Debito pueden compartir el
+        // mismo numero, ver nota arriba) -- si el numero pegado coincide EXACTO
+        // con el DocEntry de una de las opciones, es que el usuario ya esta
+        // desambiguando a proposito con el DocEntry -- usar esa sin dudar.
+        const porDocEntry = data.value.find((inv) => inv.DocEntry === docNum);
+        if (porDocEntry) {
+          invoice = porDocEntry;
+        } else {
+          errores.push({ docNum, error: `Hay ${data.value.length} facturas con ese DocNum (Factura y Nota de Debito comparten numeracion) -- pega el DocEntry exacto de la que necesitas. Candidatas: ${data.value.map((inv) => `DocEntry ${inv.DocEntry} (${String(inv.DocDate).slice(0, 10)}, ${inv.CardName ?? inv.CardCode}, total ${inv.DocTotal})`).join(' | ')}` });
+          continue;
+        }
       }
-      const invoice = data.value[0];
 
       const user = await prisma.user.findUnique({
         where: { sapUserId: invoice.CardCode },
@@ -183,7 +214,9 @@ router.post('/invoices/manual', async (req: Request, res: Response) => {
       if (lines.length === 0) {
         amount = invoice.DocTotal; // sin lineas, fallback seguro igual que en el sync normal
       } else {
-        const seccion1Lines = lines.filter((l) => section1Codes.has(l.ItemCode));
+        // forzarSeccion1: cuenta TODAS las lineas, no solo las que ya estan
+        // marcadas como Seccion 1 en SAP -- ver comentario junto al endpoint.
+        const seccion1Lines = forzar ? lines : lines.filter((l) => section1Codes.has(l.ItemCode));
         const sumNeta = seccion1Lines.reduce((s, l) => s + (l.LineTotal ?? 0), 0);
         amount = sumNeta * ITBIS;
       }
@@ -215,7 +248,9 @@ router.post('/invoices/manual', async (req: Request, res: Response) => {
       });
 
       agregadas.push({
-        docNum, sapOrderId, userId: invoice.CardCode, userName: user.name,
+        docNum, docEntry: invoice.DocEntry, sapDocNum: invoice.DocNum, sapCardName: invoice.CardName ?? null,
+        docDate: String(invoice.DocDate).slice(0, 10),
+        sapOrderId, userId: invoice.CardCode, userName: user.name,
         amount: Math.round(amount * 100) / 100,
       });
     } catch (error) {
@@ -452,8 +487,35 @@ router.get('/diag/red/:sapUserId', async (req: Request, res: Response) => {
       produccion: prodMap.get(t.sapUserId) ?? 0,
     }));
 
+    // Miembros de su UNIDAD (supervisorId) que NO estan en su red de reclutas
+    // (inciadoraId, hasta nivel 4): su produccion NO entra al calculo de la DEC.
+    const enRed = new Set(todos.map(t => t.sapUserId));
+    const unidad = await prisma.user.findMany({
+      where: { supervisorId: user.id },
+      select: { sapUserId: true, name: true, inciadoraId: true },
+    });
+    const fuera = unidad.filter(u => !enRed.has(u.sapUserId));
+    const prodFuera = fuera.length
+      ? await prisma.sale.groupBy({
+          by: ['userId'],
+          where: { userId: { in: fuera.map(f => f.sapUserId) }, saleDate: { gte, lte: lt }, status: { not: 'cancelled' } },
+          _sum: { amount: true },
+        })
+      : [];
+    const prodFueraMap = new Map(prodFuera.map(p => [p.userId, Number(p._sum.amount ?? 0)]));
+    const fueraDeRed = fuera
+      .map(f => ({ sapUserId: f.sapUserId, name: f.name, tieneIniciadora: !!f.inciadoraId, produccion: prodFueraMap.get(f.sapUserId) ?? 0 }))
+      .sort((a, b) => b.produccion - a.produccion);
+
     res.json({
       periodo: { gte, lt },
+      unidadFueraDeRed: {
+        personas: fueraDeRed.length,
+        conProduccion: fueraDeRed.filter(f => f.produccion > 0).length,
+        totalBruta: fueraDeRed.reduce((s, f) => s + f.produccion, 0),
+        totalNeta: Math.round(fueraDeRed.reduce((s, f) => s + f.produccion, 0) / 1.18),
+        detalle: fueraDeRed,
+      },
       totalPersonas: detalle.length,
       totalProduccion: detalle.reduce((s, d) => s + d.produccion, 0),
       porNivel: {
@@ -566,6 +628,50 @@ router.post('/sync/credit-notes', async (_req: Request, res: Response) => {
   try {
     const result = await syncCreditNotes(true);
     res.json({ ok: true, ...result });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    res.status(500).json({ error: msg });
+  }
+});
+
+// GET /api/admin/credit-notes/:cardCode — lista TODAS las notas de credito de
+// un cliente (activas, canceladas por SAP, y excluidas manualmente), para
+// depurar casos como el de Maria Jimenez (caso 30-sep-2026: SAC confirmo que
+// solo una de varias notas con el mismo monto debia aplicar, pero ninguna
+// estaba cancelada en SAP -- de ahi nace excluidoManual).
+router.get('/credit-notes/:cardCode', async (req: Request, res: Response) => {
+  try {
+    const rows = await prisma.creditNote.findMany({
+      where: { userId: req.params.cardCode as string },
+      orderBy: { docDate: 'desc' },
+    });
+    res.json(rows.map(r => ({ ...r, amount: Number(r.amount) })));
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    res.status(500).json({ error: msg });
+  }
+});
+
+// PATCH /api/admin/credit-notes/:id/excluir — marca/desmarca una nota de
+// credito puntual como excluida del calculo de produccion, sin tocar SAP.
+// El proximo sync NO revierte esto (excluidoManual es un campo aparte de
+// `cancelled`, que es el que sincroniza SAP). Body: { excluir: boolean, nota?: string }
+router.patch('/credit-notes/:id/excluir', async (req: Request, res: Response) => {
+  try {
+    const { excluir, nota } = req.body as { excluir: boolean; nota?: string };
+    if (typeof excluir !== 'boolean') {
+      res.status(400).json({ error: 'Body debe incluir excluir: boolean' });
+      return;
+    }
+    const updated = await prisma.creditNote.update({
+      where: { id: req.params.id as string },
+      data: {
+        excluidoManual: excluir,
+        excluidoManualNota: excluir ? (nota ?? null) : null,
+        excluidoManualAt: excluir ? new Date() : null,
+      },
+    });
+    res.json({ ...updated, amount: Number(updated.amount) });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     res.status(500).json({ error: msg });

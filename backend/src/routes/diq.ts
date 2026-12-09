@@ -14,8 +14,8 @@ const ITBIS = 1.18;
 // individualmente el minimo mensual, Y (2) el acumulado de los 3 meses debe
 // alcanzar la meta total. Si un mes no llega al minimo, no aprueba aunque el
 // acumulado si llegue a la meta total.
-const DIQ_MONTHLY_MIN = 300_000;   // minimo neto que debe hacer CADA mes del programa
-const DIQ_TOTAL_GOAL  = 1_000_000; // acumulado neto que debe alcanzar en los 3 meses
+const DIQ_MONTHLY_MIN = 300_000;   // minimo BRUTO (con ITBIS) que debe hacer CADA mes del programa
+const DIQ_TOTAL_GOAL  = 1_000_000; // acumulado BRUTO (con ITBIS) que debe alcanzar en los 3 meses
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -33,12 +33,12 @@ export async function calcDIQKPIs(diqUserId: string, startDate: Date, endDate: D
   });
 
   // KPI 1a: Consultoras activas (compraron en el último mes completo)
-  const ahora = new Date();
-  const inicioMesActual = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
+  // 30-nov-2026 (Padrino): activa = compro en CUALQUIER mes del periodo de la DEC
+  // (startDate..endDate), no solo en el mes actual.
   const reclutasActivas = await Promise.all(
     reclutas.map(async r => {
       const venta = await prisma.sale.findFirst({
-        where: { userId: r.sapUserId, saleDate: { gte: inicioMesActual }, status: { not: 'cancelled' } },
+        where: { userId: r.sapUserId, saleDate: { gte: startDate, lte: endDate }, status: { not: 'cancelled' } },
       });
       return { ...r, activa: !!venta };
     })
@@ -62,7 +62,61 @@ export async function calcDIQKPIs(diqUserId: string, startDate: Date, endDate: D
         select: { sapUserId: true },
       })
     : [];
-  const sapIds = [user.sapUserId, ...reclutas.map(r => r.sapUserId), ...reclutasNivel2.map(r => r.sapUserId)];
+  // PERSONAS DE LA UNIDAD SIN CADENA DE INICIADORA (huerfanas, caso Alicia Mercado,
+  // pedido de Padrino 30-nov-2026): toda persona de la unidad (supervisorId) que NO es
+  // alcanzable por la cadena de iniciadoras de la DEC cuenta como recluta directa
+  // (nivel 1) para PRODUCCION, y sus propias reclutas como nivel 2. Misma regla que
+  // "Por unidad" en /dashboard/iniciadoras. No afecta KPI 1/1a/1b (reclutamiento).
+  const reach = new Set<string>();
+  let frontier: string[] = [user.id];
+  for (let d = 0; d < 10 && frontier.length > 0; d++) {
+    const rows = await prisma.user.findMany({
+      where: { inciadoraId: { in: frontier }, role: { not: 'directora' } },
+      select: { id: true },
+    });
+    const nuevos = rows.filter(r => !reach.has(r.id) && r.id !== user.id);
+    nuevos.forEach(r => reach.add(r.id));
+    frontier = nuevos.map(r => r.id);
+  }
+  const unidadDec = await prisma.user.findMany({
+    where: { supervisorId: user.id, id: { not: user.id }, role: { not: 'directora' } },
+    select: { id: true, sapUserId: true, inciadoraId: true },
+  });
+  const fueraDec = unidadDec.filter(u => !reach.has(u.id));
+  const fueraDecIds = new Set(fueraDec.map(u => u.id));
+  const huerfanasRaiz = fueraDec.filter(u => !u.inciadoraId || !fueraDecIds.has(u.inciadoraId));
+  const huerfanasNivel2 = huerfanasRaiz.length > 0
+    ? await prisma.user.findMany({
+        where: { inciadoraId: { in: huerfanasRaiz.map(h => h.id) } },
+        select: { sapUserId: true },
+      })
+    : [];
+  // 30-nov-2026 (Padrino): la produccion de la DEC debe coincidir con la de
+  // "Compras y Produccion" (Mis Iniciadoras): toda la red de reclutamiento hasta
+  // 5 niveles (sin directoras hacia abajo) + huerfanas de la unidad con su equipo.
+  // Antes solo llegaba a nivel 2 y dejaba fuera, p. ej., a Andrés Michelle (nivel 3).
+  // Las listas reclutasNivel2 / huerfanasNivel2 de arriba quedan solo por compatibilidad.
+  void reclutasNivel2; void huerfanasNivel2;
+  const DEC_MAX_NIVELES = 5;
+  const redIds = new Set<string>([user.sapUserId]);
+  const vistosRed = new Set<string>([user.id]);
+  let nivelActual: { id: string; sapUserId: string }[] = [
+    ...(await prisma.user.findMany({
+      where: { inciadoraId: user.id, role: { not: 'directora' } },
+      select: { id: true, sapUserId: true },
+    })),
+    ...huerfanasRaiz.map(h => ({ id: h.id, sapUserId: h.sapUserId })),
+  ];
+  for (let nivel = 1; nivel <= DEC_MAX_NIVELES && nivelActual.length > 0; nivel++) {
+    const nuevos = nivelActual.filter(n => !vistosRed.has(n.id));
+    nuevos.forEach(n => { vistosRed.add(n.id); redIds.add(n.sapUserId); });
+    if (nivel === DEC_MAX_NIVELES || nuevos.length === 0) break;
+    nivelActual = await prisma.user.findMany({
+      where: { inciadoraId: { in: nuevos.map(n => n.id) }, role: { not: 'directora' } },
+      select: { id: true, sapUserId: true },
+    });
+  }
+  const sapIds = Array.from(redIds);
   const produccionResult = await prisma.sale.aggregate({
     where: {
       userId: { in: sapIds },
@@ -76,25 +130,30 @@ export async function calcDIQKPIs(diqUserId: string, startDate: Date, endDate: D
 
   // Producción por mes (para gráfica y para validar el minimo mensual)
   const meses: { month: number; year: number; bruta: number; neta: number; cumpleMinimo: boolean }[] = [];
-  const cursor = new Date(startDate);
-  while (cursor <= endDate) {
-    const m = cursor.getMonth() + 1;
-    const y = cursor.getFullYear();
-    const start = new Date(y, m - 1, 1);
-    const end   = new Date(y, m, 1);
+  // Todo en UTC para que el resultado no dependa del huso horario del servidor
+  // (local UTC-4 vs Railway UTC). Cursor siempre en dia 1 para evitar desbordes.
+  let cy = startDate.getUTCFullYear();
+  let cm = startDate.getUTCMonth(); // 0-11
+  while (Date.UTC(cy, cm, 1) <= endDate.getTime()) {
+    const m = cm + 1;
+    const y = cy;
+    const start = new Date(Date.UTC(y, m - 1, 1));
+    const end   = new Date(Date.UTC(y, m, 1));
     const r = await prisma.sale.aggregate({
       where: { userId: { in: sapIds }, saleDate: { gte: start, lt: end }, status: { not: 'cancelled' } },
       _sum: { amount: true },
     });
     const bruta = Number(r._sum.amount ?? 0);
     const neta  = bruta / ITBIS;
-    meses.push({ month: m, year: y, bruta, neta, cumpleMinimo: neta >= DIQ_MONTHLY_MIN });
-    cursor.setMonth(cursor.getMonth() + 1);
+    // 30-nov-2026 (Padrino): la DEC se mide sobre compra BRUTA (con ITBIS).
+    meses.push({ month: m, year: y, bruta, neta, cumpleMinimo: bruta >= DIQ_MONTHLY_MIN });
+    cm += 1;
+    if (cm > 11) { cm = 0; cy += 1; }
   }
 
   const mesesCumplidos     = meses.filter(m => m.cumpleMinimo).length;
   const cumpleTodosLosMeses = meses.length > 0 && meses.every(m => m.cumpleMinimo);
-  const cumpleAcumulado    = produccionNeta >= DIQ_TOTAL_GOAL;
+  const cumpleAcumulado    = produccionBruta >= DIQ_TOTAL_GOAL;
 
   return {
     consultoras: {
@@ -111,7 +170,7 @@ export async function calcDIQKPIs(diqUserId: string, startDate: Date, endDate: D
       // era en realidad el minimo MENSUAL, no el total del periodo).
       meta:        DIQ_TOTAL_GOAL,
       metaMensual: DIQ_MONTHLY_MIN,
-      pct:         Math.min((produccionNeta / DIQ_TOTAL_GOAL) * 100, 100),
+      pct:         Math.min((produccionBruta / DIQ_TOTAL_GOAL) * 100, 100),
       porMes:      meses,
       mesesCumplidos,
       mesesTotal:  meses.length,

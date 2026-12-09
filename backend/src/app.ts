@@ -10,7 +10,17 @@ import commissionRoutes from './routes/commissions';
 import superadminRoutes from './routes/superadmin';
 import profileRoutes from './routes/profile';
 import diqRoutes from './routes/diq';
-import llaveRosaRoutes from './routes/llaveRosa';
+import llaveRosaRoutes from './routes/llaverosa';
+import estrellasRoutes from './routes/estrellas';
+import bonosDirectoraRoutes from './routes/bonosDirectora';
+import calificacionRoutes from './routes/calificacion';
+import reportesRoutes from './routes/reportes';
+import cumpleanosRoutes from './routes/cumpleanos';
+import fichaRoutes from './routes/ficha';
+import notificacionesRoutes from './routes/notificaciones';
+import marketingRoutes from './routes/marketing';
+import rutaRosaRoutes from './routes/rutarosa';
+import usuariosRoutes from './routes/usuarios';
 import { startSyncScheduler } from './cron/syncScheduler';
 
 dotenv.config();
@@ -20,6 +30,7 @@ const app = express();
 app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:5173',
   credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }));
 // limit subido a 10mb -- las fotos de vehiculos de Llave Rosa se mandan como
 // data-URL (base64) dentro del body JSON, y el default de Express (100kb) las
@@ -42,6 +53,16 @@ app.use('/api/superadmin', superadminRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/diq', diqRoutes);
 app.use('/api/llaverosa', llaveRosaRoutes);
+app.use('/api/estrellas', estrellasRoutes);
+app.use('/api/bonos', bonosDirectoraRoutes);
+app.use('/api/calificacion', calificacionRoutes);
+app.use('/api/reportes', reportesRoutes);
+app.use('/api/cumpleanos', cumpleanosRoutes);
+app.use('/api/ficha', fichaRoutes);
+app.use('/api/notificaciones', notificacionesRoutes);
+app.use('/api/marketing', marketingRoutes);
+app.use('/api/rutarosa', rutaRosaRoutes);
+app.use('/api/usuarios', usuariosRoutes);
 
 // Error handler
 app.use(errorHandler);

@@ -8,6 +8,7 @@ import {
   fetchCreditNotesSince,
   fetchAllCreditNotes,
   fetchSection1ItemCodes,
+  BIRTHDAY_SAP_FIELD,
   SapOrder,
 } from './sapService';
 import { ONLY_SECTION_1_PRODUCTS } from '../utils/constants';
@@ -55,13 +56,22 @@ export async function syncUsers(): Promise<{ created: number; updated: number; s
     const groupMap = new Map<number, { directoraCardCode: string; groupName: string }>();
     // Mapa inverso: CardCode de directora -> nombre de su unidad
     const directoraUnitMap = new Map<string, string>();
+    let gruposInactivos = 0;
     for (const g of groups) {
+      // U_Activo = 'N' -- grupo inactivo/historico (04-sep-2026, caso Raquel
+      // Esmirna Veras Pena / grupo 136 "Mujeres con propositos": quedo con
+      // U_CardCode apuntando a alguien que ya no es la directora de ese grupo,
+      // haciendola aparecer como directora en el sitio). Se ignora
+      // completamente para deteccion de directoras y asignacion de
+      // supervisora, sin borrar el U_CardCode en SAP (se conserva la
+      // referencia historica, solo se marca el grupo como inactivo).
+      if (g.U_Activo === 'N') { gruposInactivos++; continue; }
       if (g.U_CardCode) {
         groupMap.set(g.Code, { directoraCardCode: g.U_CardCode, groupName: g.Name });
         directoraUnitMap.set(g.U_CardCode, g.Name);
       }
     }
-    logger.info(`SYNC: ${groups.length} grupos, ${groupMap.size} con directora asignada`);
+    logger.info(`SYNC: ${groups.length} grupos (${gruposInactivos} inactivos ignorados), ${groupMap.size} con directora asignada`);
 
     // 2. Traer todos los BusinessPartners (clientes)
     const partners = await fetchAllBusinessPartners();
@@ -131,6 +141,7 @@ export async function syncUsers(): Promise<{ created: number; updated: number; s
               email: bp.EmailAddress || existing.email,
               role,
               status: bp.U_Status ?? null,
+              ...(bp.CreateDate ? { sapCreateDate: new Date(bp.CreateDate) } : {}),
               // Solo sobreescribir unitName si SAP lo trae y el usuario no lo personalizó
               ...(sapUnitName && !existing.unitName ? { unitName: sapUnitName } : {}),
               lastSapSync: new Date(),
@@ -145,6 +156,7 @@ export async function syncUsers(): Promise<{ created: number; updated: number; s
                 name: bp.CardName,
                 role,
                 status: bp.U_Status ?? null,
+              ...(bp.CreateDate ? { sapCreateDate: new Date(bp.CreateDate) } : {}),
                 ...(sapUnitName && !existing.unitName ? { unitName: sapUnitName } : {}),
                 lastSapSync: new Date(),
               },
@@ -161,6 +173,7 @@ export async function syncUsers(): Promise<{ created: number; updated: number; s
               email: bp.EmailAddress || null,
               role,
               status: bp.U_Status ?? null,
+              ...(bp.CreateDate ? { sapCreateDate: new Date(bp.CreateDate) } : {}),
               unitName: sapUnitName ?? null,
               lastSapSync: new Date(),
             },
@@ -175,6 +188,7 @@ export async function syncUsers(): Promise<{ created: number; updated: number; s
                 email: null,
                 role,
                 status: bp.U_Status ?? null,
+              ...(bp.CreateDate ? { sapCreateDate: new Date(bp.CreateDate) } : {}),
                 unitName: sapUnitName ?? null,
                 lastSapSync: new Date(),
               },
@@ -187,11 +201,31 @@ export async function syncUsers(): Promise<{ created: number; updated: number; s
 
     logger.info(`SYNC usuarios: ${created} creados, ${updated} actualizados, ${noAprobados} saltados (no aprobados / registro temporal)`);
 
+    // 4b. Cumpleaños real -- solo si ya se confirmo el campo de SAP
+    //     (BIRTHDAY_SAP_FIELD). Solo ESCRIBE cuando SAP trae una fecha valida:
+    //     un valor vacio en SAP nunca borra uno cargado a mano por el Super Admin.
+    if (BIRTHDAY_SAP_FIELD) {
+      let cumples = 0;
+      for (const bp of partners) {
+        const raw = (bp as unknown as Record<string, unknown>)[BIRTHDAY_SAP_FIELD];
+        if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(raw)) continue;
+        const d = new Date(`${raw.slice(0, 10)}T12:00:00.000Z`);
+        if (isNaN(d.getTime())) continue;
+        const res = await prisma.user.updateMany({
+          where: { sapUserId: bp.CardCode, OR: [{ birthDate: null }, { birthDate: { not: d } }] },
+          data: { birthDate: d },
+        });
+        cumples += res.count;
+      }
+      logger.info(`SYNC cumpleaños: ${cumples} fechas actualizadas (campo ${BIRTHDAY_SAP_FIELD})`);
+    }
+
     // 5. Asignar supervisoras automáticamente por GroupCode
     for (const bp of partners) {
       if (!bp.GroupCode) continue;
       const groupInfo = groupMap.get(bp.GroupCode);
       if (!groupInfo) continue;
+
       // Una directora casi siempre tambien es "miembro" de su propio grupo SAP
       // (GroupCode apunta a su propia unidad). Sin este filtro, el bloque de
       // abajo la asignaria como supervisora de si misma (supervisorId = su
@@ -199,6 +233,12 @@ export async function syncUsers(): Promise<{ created: number; updated: number; s
       // propia unidad en /unit/:directoraId y en cualquier vista que combine
       // [dir.sapUserId, ...miembros] (bug detectado 21-jul-2026, ver Cristina
       // Yosaira Baez Perez apareciendo 2 veces en Ver Unidad).
+      //
+      // NOTA 04-oct-2026: se REVIRTIO un intento (01-oct) de limpiar el
+      // supervisorId de toda directora. commissionService.ts (Tipo B) y la
+      // vista de "directoras hijas" usan supervisorId + role='directora' para
+      // saber quien es hija de quien -- limpiarlo rompia esos calculos. No
+      // volver a hacerlo sin antes cambiar esa logica.
       if (bp.CardCode === groupInfo.directoraCardCode) continue;
 
       const [user, directora] = await Promise.all([
@@ -382,6 +422,14 @@ export async function syncSales(fullSync = false): Promise<{ upserted: number; s
 
       const amount = calcOrderAmount(order, section1Codes);
 
+      // Fecha corregida a mano: el sync no debe devolverla a la fecha del pedido en SAP.
+      // Se guarda la fecha de SAP como "original" para poder deshacer.
+      const existente = await prisma.sale.findUnique({
+        where: { sapOrderId: String(order.DocEntry) },
+        select: { saleDateManual: true },
+      });
+      const fechaManual = existente?.saleDateManual === true;
+
       await prisma.sale.upsert({
         where: { sapOrderId: String(order.DocEntry) },
         create: {
@@ -398,7 +446,9 @@ export async function syncSales(fullSync = false): Promise<{ upserted: number; s
         update: {
           amount,
           status,
-          saleDate: new Date(order.DocDate),
+          ...(fechaManual
+            ? { saleDateOriginal: new Date(order.DocDate) }
+            : { saleDate: new Date(order.DocDate) }),
           syncedAt: new Date(),
         },
       });

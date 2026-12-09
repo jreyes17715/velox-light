@@ -3,10 +3,13 @@ export interface User {
   sapUserId: string;
   name: string;
   email: string | null;
-  role: 'directora' | 'consultora' | 'diq' | 'iniciadora';
+  role: 'directora' | 'consultora' | 'diq' | 'iniciadora' | 'empleado' | 'superadmin';
   unitName: string | null;
   isSuperAdmin: boolean;
+  // Usuarios del sistema (role 'empleado'): modulos del Super Admin que puede ver (solo lectura)
+  permissions?: string[];
   status?: string | null;
+  rutaRosaTitulo?: string | null;
   supervisorId: string | null;
   subordinates: { id: string; name: string; sapUserId: string }[];
 }
@@ -52,4 +55,5 @@ export interface PaginatedResponse<T> {
   page: number;
   limit: number;
   total: number;
+  totalAmount?: number; // suma de todo lo filtrado (solo /sales)
 }

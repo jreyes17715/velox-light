@@ -1,3 +1,4 @@
+import { tieneModulo, MODULOS_PERFIL } from '../utils/permissions';
 import { Router, Response } from 'express';
 import { authenticateJWT } from '../middleware/auth';
 import { prisma } from '../utils/prisma';
@@ -98,7 +99,7 @@ async function buildProfileData(targetUser: ProfileTarget) {
 
   // Notas de credito
   const creditNotes = await prisma.creditNote.findMany({
-    where: { userId: targetUser.sapUserId, cancelled: false },
+    where: { userId: targetUser.sapUserId, cancelled: false, excluidoManual: false },
     orderBy: { docDate: 'desc' },
     take: 50,
     select: {
@@ -109,7 +110,7 @@ async function buildProfileData(targetUser: ProfileTarget) {
   });
 
   const ncMesAgg = await prisma.creditNote.aggregate({
-    where: { userId: targetUser.sapUserId, docDate: { gte, lt }, cancelled: false },
+    where: { userId: targetUser.sapUserId, docDate: { gte, lt }, cancelled: false, excluidoManual: false },
     _sum: { amount: true },
   });
   const totalCreditNotesMes = Number(ncMesAgg._sum.amount ?? 0);
@@ -185,8 +186,8 @@ router.get('/me', authenticateJWT, async (req: AuthRequest, res: Response) => {
 // GET /api/profile/:userId -- solo Super Admin puede ver el perfil de otro usuario
 router.get('/:userId', authenticateJWT, async (req: AuthRequest, res: Response) => {
   try {
-    if (!req.user!.isSuperAdmin) {
-      res.status(403).json({ error: 'Solo Super Admin puede ver el perfil de otros usuarios' });
+    if (!tieneModulo(req.user, MODULOS_PERFIL)) {
+      res.status(403).json({ error: 'No tienes permiso para ver el perfil de otros usuarios' });
       return;
     }
 

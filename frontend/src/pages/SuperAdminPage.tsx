@@ -2,10 +2,15 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Layout } from '../components/Layout/Layout';
 import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, Legend,
 } from 'recharts';
 import api from '../utils/api';
 import { StatusBadge, STATUS_BADGE_ENABLED } from '../components/Common/StatusBadge';
+import { PersonaLink } from '../components/Common/PersonaLink';
+import { MarketingView } from './MarketingPage';
+import { useAuthStore } from '../store/authStore';
+import { FechasCompraPanel } from '../components/Admin/FechasCompraPanel';
+import { CalificacionPanel } from '../components/Admin/CalificacionPanel';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -47,15 +52,16 @@ interface UnitDetail {
   month: number; year: number; totalBruta: number; totalNeta: number;
   miembros: { sapUserId: string; name: string; esDirectora: boolean; ventas: number; pedidos: number; meta: number; pct: number }[];
 }
-interface MetaMiembro { id: string; sapUserId: string; name: string; role: string; meta: number; }
+interface MetaMiembro { id: string; sapUserId: string; name: string; role: string; meta: number; ventas?: number; }
 interface MetaGrupo {
   directoraId: string; directoraSapId: string; directoraNombre: string;
   unidad: string; directoraMeta: number; miembros: MetaMiembro[];
+  produccionGrupo?: number; produccionDirectora?: number;
 }
-interface MetasResponse { month: number; year: number; grupos: MetaGrupo[]; }
-interface ReclutaRow { sapUserId: string; name: string; role: string; ventas: number; pedidos: number; activa: boolean; }
+interface MetasResponse { month: number; year: number; grupos: MetaGrupo[]; metaAroma?: number; }
+interface ReclutaRow { sapUserId: string; name: string; role: string; status?: string | null; ventas: number; pedidos: number; activa: boolean; }
 interface IniciadoraRow {
-  id: string; sapUserId: string; name: string; role: string; unidad: string;
+  id: string; sapUserId: string; name: string; role: string; unidad: string; status?: string | null;
   totalReclutas: number; reclutasActivas: number;
   produccionBruta: number; produccionNeta: number;
   reclutas: ReclutaRow[];
@@ -64,6 +70,7 @@ interface IniciadorasResponse { month: number; year: number; iniciadoras: Inicia
 interface ConsultoraRow {
   id: string; sapUserId: string; name: string; role: string;
   unidad: string; ventas: number; pedidos: number; status?: string | null;
+  directoraId?: string | null; directoraName?: string | null; iniciadoraId?: string | null; iniciadoraName?: string | null;
 }
 interface ConsultorasResponse { month: number; year: number; consultoras: ConsultoraRow[]; }
 
@@ -479,7 +486,7 @@ function VerUnidad({ month, year, unidades }: { month: number; year: number; uni
                     <tr key={m.sapUserId} className={`hover:bg-gray-50 ${m.ventas === 0 ? 'opacity-40' : ''}`}>
                       <td className="px-4 py-3 text-center text-xs text-gray-400">{i + 1}</td>
                       <td className="px-4 py-3">
-                        <span className="font-medium text-gray-900">{m.name}</span>
+                        <PersonaLink sapUserId={m.sapUserId} name={m.name} className="font-medium text-gray-900" />
                         {m.esDirectora && <span className="ml-2 text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded-full">Dir.</span>}
                       </td>
                       <td className="px-4 py-3 text-right font-medium text-gray-800">{m.ventas > 0 ? fmt(m.ventas) : '-'}</td>
@@ -565,7 +572,7 @@ function DirectorasPanel({ unidades, month, year }: { month: number; year: numbe
                       <div className="w-8 h-8 bg-purple-100 rounded-full flex items-center justify-center flex-shrink-0">
                         <span className="text-purple-600 text-xs font-bold">{u.nombre.charAt(0)}</span>
                       </div>
-                      <span className="font-medium text-gray-900">{u.nombre}</span>
+                      <PersonaLink sapUserId={u.sapUserId} name={u.nombre} className="font-medium text-gray-900" />
                     </div>
                   </td>
                   <td className="px-4 py-3 text-gray-500">{u.unidad || <span className="italic text-gray-300">Sin nombre</span>}</td>
@@ -614,7 +621,7 @@ function DirectorasPanel({ unidades, month, year }: { month: number; year: numbe
                           <td className="px-5 py-3">
                             <div className="flex items-center gap-2">
                               <div className="w-7 h-7 bg-pink-100 rounded-full flex items-center justify-center flex-shrink-0"><span className="text-pink-600 text-xs font-bold">{m.name.charAt(0)}</span></div>
-                              <span className="font-medium text-gray-800">{m.name}</span>
+                              <PersonaLink sapUserId={m.sapUserId} name={m.name} className="font-medium text-gray-800" />
                               {m.esDirectora && <span className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded-full">Dir.</span>}
                             </div>
                           </td>
@@ -646,22 +653,37 @@ function MetasPanel({ month, year }: { month: number; year: number }) {
   const [saving, setSaving]         = useState(false);
   const [search, setSearch]         = useState('');
   const [inputs, setInputs]         = useState<Record<string, string>>({});
+  const [metaAroma, setMetaAroma]   = useState(0);
+  const [aromaInput, setAromaInput] = useState('');
+  const [rol, setRol]                 = useState<'directora' | 'iniciadora' | 'diq'>('directora');
+  const [todoAnio, setTodoAnio]        = useState(false);
+  const [savingAroma, setSavingAroma] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await api.get<MetasResponse>('/superadmin/metas', { params: { month, year } });
+      const r = await api.get<MetasResponse>('/superadmin/metas', { params: { month, year, rol } });
       setGrupos(r.data.grupos);
+      setMetaAroma(r.data.metaAroma ?? 0);
+      setAromaInput(r.data.metaAroma ? String(r.data.metaAroma) : '');
     } finally { setLoading(false); }
-  }, [month, year]);
+  }, [month, year, rol]);
 
   useEffect(() => { load(); }, [load]);
+
+  const guardarAroma = async () => {
+    setSavingAroma(true);
+    try {
+      await api.put('/superadmin/metas/aroma', { month, year, amount: parseFloat(aromaInput) || 0 });
+      await load();
+    } catch { alert('Error guardando la meta de Aroma'); } finally { setSavingAroma(false); }
+  };
 
   const openModal = (g: MetaGrupo) => {
     const map: Record<string, string> = {};
     map[g.directoraSapId] = g.directoraMeta > 0 ? String(g.directoraMeta) : '';
     g.miembros.forEach(m => { map[m.sapUserId] = m.meta > 0 ? String(m.meta) : ''; });
-    setInputs(map); setModal(g);
+    setInputs(map); setTodoAnio(false); setModal(g);
   };
 
   const distribuirEquitativo = () => {
@@ -678,8 +700,11 @@ function MetasPanel({ month, year }: { month: number; year: number }) {
     if (!modal) return;
     setSaving(true);
     try {
-      const targets = Object.entries(inputs).map(([sapUserId, val]) => ({ sapUserId, amount: parseFloat(val) || 0 })).filter(t => t.amount >= 0);
-      await api.put('/superadmin/metas', { month, year, targets });
+      const targets = Object.entries(inputs).map(([sapUserId, val]) => ({
+        sapUserId, amount: parseFloat(val) || 0,
+        tipo: sapUserId === modal.directoraSapId ? 'unidad' as const : 'individual' as const,
+      })).filter(t => t.amount >= 0);
+      await api.put('/superadmin/metas', { month, year, targets, todoElAnio: todoAnio });
       await load();
       setModal(null);
     } catch { alert('Error guardando metas'); } finally { setSaving(false); }
@@ -696,8 +721,34 @@ function MetasPanel({ month, year }: { month: number; year: number }) {
         <div className="bg-white rounded-xl border border-gray-200 p-4"><p className="text-xs text-gray-500 uppercase font-semibold">Grupos con Meta</p><p className="text-2xl font-bold text-gray-900 mt-1">{gruposConMeta} <span className="text-sm font-normal text-gray-400">/ {grupos.length}</span></p></div>
         <div className="bg-white rounded-xl border border-gray-200 p-4"><p className="text-xs text-gray-500 uppercase font-semibold">Periodo</p><p className="text-2xl font-bold text-gray-900 mt-1">{MONTHS[month - 1]} {year}</p></div>
       </div>
+      <div className="bg-white rounded-xl border border-amber-200 p-4">
+        <div className="flex flex-wrap items-end gap-4">
+          <div className="flex-1 min-w-[220px]">
+            <p className="text-xs text-amber-700 uppercase font-semibold">Meta de Aroma (interna · {MONTHS[month - 1]} {year})</p>
+            <p className="text-xs text-gray-400 mt-0.5">Meta propia de la distribuidora. Independiente de la suma de metas de las directoras; no la ven las directoras.</p>
+            <div className="flex items-center gap-2 mt-2">
+              <input type="number" min="0" placeholder="0" value={aromaInput} onChange={e => setAromaInput(e.target.value)}
+                className="w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm text-right focus:outline-none focus:ring-2 focus:ring-amber-300" />
+              <button onClick={guardarAroma} disabled={savingAroma || (parseFloat(aromaInput) || 0) === metaAroma}
+                className="bg-amber-600 hover:bg-amber-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
+                {savingAroma ? 'Guardando...' : 'Guardar'}
+              </button>
+            </div>
+          </div>
+          <div className="text-sm text-gray-600 space-y-1 text-right">
+            <p>Suma metas directoras: <span className="font-semibold text-gray-900">{fmt(totalMetas)}</span></p>
+            <p>Diferencia (Aroma − directoras): <span className={`font-semibold ${metaAroma - totalMetas < 0 ? 'text-red-600' : 'text-gray-900'}`}>{fmt(metaAroma - totalMetas)}</span></p>
+          </div>
+        </div>
+      </div>
+      <div className="flex gap-1 bg-gray-100 p-1 rounded-xl w-fit">
+        {([['directora', 'Directoras'], ['iniciadora', 'Iniciadoras'], ['diq', 'DEC']] as const).map(([k, l]) => (
+          <button key={k} type="button" onClick={() => setRol(k)}
+            className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${rol === k ? 'bg-white shadow text-pink-700' : 'text-gray-500 hover:text-gray-700'}`}>{l}</button>
+        ))}
+      </div>
       <div className="relative">
-        <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar directora o unidad..."
+        <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar por nombre o unidad..."
           className="w-full border border-gray-300 rounded-xl px-4 py-3 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-pink-300" />
         <I icon="fa-solid fa-magnifying-glass" className="absolute right-3 top-3.5 text-gray-400 text-sm" />
       </div>
@@ -708,7 +759,9 @@ function MetasPanel({ month, year }: { month: number; year: number }) {
               <tr>
                 <th className="px-4 py-3 text-left">Directora / Unidad</th>
                 <th className="px-4 py-3 text-right">Miembros</th>
-                <th className="px-4 py-3 text-right">Meta Directora</th>
+                <th className="px-4 py-3 text-right">Meta de unidad (grupo)</th>
+                <th className="px-4 py-3 text-right">Producción del grupo</th>
+                <th className="px-4 py-3 text-right">Avance</th>
                 <th className="px-4 py-3 text-right">Meta Consultoras</th>
                 <th className="px-4 py-3 text-center">Accion</th>
               </tr>
@@ -726,6 +779,13 @@ function MetasPanel({ month, year }: { month: number; year: number }) {
                     </td>
                     <td className="px-4 py-3 text-right text-gray-600">{g.miembros.length}</td>
                     <td className="px-4 py-3 text-right font-medium">{g.directoraMeta > 0 ? <span className="text-gray-900">{fmt(g.directoraMeta)}</span> : <span className="text-gray-300 italic text-xs">Sin meta</span>}</td>
+                    <td className="px-4 py-3 text-right text-gray-700">{fmt(g.produccionGrupo ?? 0)}</td>
+                    <td className="px-4 py-3 text-right">
+                      {g.directoraMeta > 0 ? (() => {
+                        const p = ((g.produccionGrupo ?? 0) / g.directoraMeta) * 100;
+                        return <span className={`font-semibold ${p >= 100 ? 'text-green-600' : p >= 70 ? 'text-pink-600' : 'text-amber-600'}`}>{p.toFixed(1)}%</span>;
+                      })() : <span className="text-gray-300 text-xs">—</span>}
+                    </td>
                     <td className="px-4 py-3 text-right text-gray-500">{totalConsultoras > 0 ? fmt(totalConsultoras) : <span className="text-gray-300 text-xs italic">Sin asignar</span>}</td>
                     <td className="px-4 py-3 text-center">
                       <button onClick={() => openModal(g)} className="inline-flex items-center gap-1.5 text-xs font-medium bg-pink-50 text-pink-700 hover:bg-pink-100 px-3 py-1.5 rounded-lg transition-colors">
@@ -748,7 +808,7 @@ function MetasPanel({ month, year }: { month: number; year: number }) {
             </div>
             <div className="overflow-y-auto flex-1 px-6 py-4 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-gray-500 uppercase mb-1.5">Meta de la Directora</label>
+                <label className="block text-xs font-semibold text-gray-500 uppercase mb-1.5">{rol === 'directora' ? 'Meta de la unidad (directora)' : 'Meta de su célula'}</label>
                 <input type="number" min="0" placeholder="0" value={inputs[modal.directoraSapId] ?? ''}
                   onChange={e => setInputs({ ...inputs, [modal.directoraSapId]: e.target.value })}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-300" />
@@ -779,6 +839,14 @@ function MetasPanel({ month, year }: { month: number; year: number }) {
                 </div>
               )}
             </div>
+            <div className="px-6 pt-3">
+              <label className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+                <input type="checkbox" className="mt-0.5" checked={todoAnio} onChange={e => setTodoAnio(e.target.checked)} />
+                <span>Repetir estos montos en los 12 meses de {year}
+                  <span className="block text-[11px] text-gray-400">Reemplaza lo que ya haya en cada mes de ese año. Si no la marcas, solo se guarda {MONTHS[month - 1]}.</span>
+                </span>
+              </label>
+            </div>
             <div className="px-6 py-4 border-t border-gray-100 flex items-center justify-end gap-3">
               <button onClick={() => setModal(null)} disabled={saving} className="text-sm text-gray-500 hover:text-gray-700 px-4 py-2">Cancelar</button>
               <button onClick={save} disabled={saving} className="flex items-center gap-2 bg-pink-600 hover:bg-pink-700 text-white text-sm font-medium px-5 py-2 rounded-lg transition-colors disabled:opacity-60">
@@ -799,6 +867,17 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
   const [data, setData]       = useState<IniciadorasResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // Tabla tipo DataTable (22-oct-2026): buscador, filtros, orden por columna y paginacion
+  type IniSort = 'name' | 'role' | 'status' | 'unidad' | 'totalReclutas' | 'reclutasActivas' | 'produccionBruta';
+  const [q, setQ]                 = useState('');
+  const [fRol, setFRol]           = useState('todos');
+  const [fStatus, setFStatus]     = useState('todos');
+  const [soloConAsoc, setSoloConAsoc] = useState(false);
+  const [sortKey, setSortKey]     = useState<IniSort>('name');
+  const [sortAsc, setSortAsc]     = useState(true);
+  const [pageSize, setPageSize]   = useState(25);
+  const [page, setPage]           = useState(1);
+  useEffect(() => { setPage(1); }, [q, fRol, fStatus, soloConAsoc, sortKey, sortAsc, pageSize]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -822,6 +901,33 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
   if (!data) return null;
 
   const { iniciadoras } = data;
+
+  const statusesPresentes = Array.from(new Set(iniciadoras.map(i => i.status).filter((x): x is string => !!x))).sort();
+  const norm = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const term = norm(q.trim());
+  const filtradas = iniciadoras.filter(i => {
+    if (term && !norm(`${i.name} ${i.sapUserId} ${i.unidad}`).includes(term)) return false;
+    if (fRol !== 'todos' && i.role !== fRol) return false;
+    if (fStatus === 'sin') { if (i.status) return false; }
+    else if (fStatus.startsWith('grp:')) { if (!i.status || i.status.charAt(0).toUpperCase() !== fStatus.slice(4)) return false; }
+    else if (fStatus !== 'todos' && i.status !== fStatus) return false;
+    if (soloConAsoc && i.totalReclutas === 0) return false;
+    return true;
+  });
+  const ordenadas = [...filtradas].sort((a, b) => {
+    const va = a[sortKey] ?? '', vb = b[sortKey] ?? '';
+    const c = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb), 'es', { sensitivity: 'base' });
+    return sortAsc ? c : -c;
+  });
+  const totalPaginas = Math.max(1, Math.ceil(ordenadas.length / pageSize));
+  const pagina = Math.min(page, totalPaginas);
+  const visibles = ordenadas.slice((pagina - 1) * pageSize, pagina * pageSize);
+  const ordenar = (k: IniSort) => { if (sortKey === k) setSortAsc(!sortAsc); else { setSortKey(k); setSortAsc(k === 'name' || k === 'role' || k === 'status' || k === 'unidad'); } };
+  const Th = ({ k, label, right }: { k: IniSort; label: string; right?: boolean }) => (
+    <th className={`px-4 py-3 ${right ? 'text-right' : 'text-left'} cursor-pointer select-none hover:text-gray-800`} onClick={() => ordenar(k)}>
+      {label}{sortKey === k ? <I icon={sortAsc ? 'fa-solid fa-arrow-up' : 'fa-solid fa-arrow-down'} className="ml-1 text-[10px]" /> : <I icon="fa-solid fa-sort" className="ml-1 text-[10px] text-gray-300" />}
+    </th>
+  );
 
   // Totales
   const totalIniciadoras  = iniciadoras.length;
@@ -861,6 +967,34 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
         <span className="text-xl font-bold text-purple-900">{fmt(totalProduccion)}</span>
       </div>
 
+      {/* Buscador y filtros */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[220px]">
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar por nombre, código o unidad…"
+            className="w-full border border-gray-300 rounded-lg pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-300" />
+          <I icon="fa-solid fa-magnifying-glass" className="absolute left-3 top-3 text-gray-400 text-sm" />
+        </div>
+        <select value={fRol} onChange={e => setFRol(e.target.value)} className="border border-gray-300 rounded-lg px-3 py-2 text-sm">
+          <option value="todos">Todos los roles</option>
+          <option value="iniciadora">Iniciadora</option>
+          <option value="diq">DEC</option>
+        </select>
+        <select value={fStatus} onChange={e => setFStatus(e.target.value)} className="border border-gray-300 rounded-lg px-3 py-2 text-sm">
+          <option value="todos">Todos los estatus</option>
+          <option value="grp:A">Activas (A1-A3)</option>
+          <option value="grp:I">Inactivas (I1-I3)</option>
+          <option value="grp:T">Nuevas / terminadas (T)</option>
+          {statusesPresentes.map(st => <option key={st} value={st}>Solo {st}</option>)}
+          <option value="sin">Sin estatus</option>
+        </select>
+        <label className="flex items-center gap-2 text-sm text-gray-600">
+          <input type="checkbox" checked={soloConAsoc} onChange={e => setSoloConAsoc(e.target.checked)} />Solo con asociadas
+        </label>
+        {(q || fRol !== 'todos' || fStatus !== 'todos' || soloConAsoc) && (
+          <button type="button" onClick={() => { setQ(''); setFRol('todos'); setFStatus('todos'); setSoloConAsoc(false); }} className="text-xs text-pink-600 font-semibold">Limpiar filtros</button>
+        )}
+      </div>
+
       {/* Tabla */}
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
         <div className="overflow-x-auto">
@@ -868,16 +1002,18 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
             <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
               <tr>
                 <th className="px-4 py-3 w-8" />
-                <th className="px-4 py-3 text-left">Iniciadora</th>
-                <th className="px-4 py-3 text-left">Rol</th>
-                <th className="px-4 py-3 text-left">Unidad</th>
-                <th className="px-4 py-3 text-right">Asociadas</th>
-                <th className="px-4 py-3 text-right">Activas</th>
-                <th className="px-4 py-3 text-right">Producción asociadas</th>
+                <Th k="name" label="Iniciadora" />
+                <Th k="role" label="Rol" />
+                <Th k="status" label="Estatus" />
+                <Th k="unidad" label="Unidad" />
+                <Th k="totalReclutas" label="Asociadas" right />
+                <Th k="reclutasActivas" label="Activas" right />
+                <Th k="produccionBruta" label="Producción asociadas" right />
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {iniciadoras.map(ini => (
+              {visibles.length === 0 && <tr><td colSpan={8} className="text-center text-gray-400 py-8">Sin resultados con esos filtros.</td></tr>}
+              {visibles.map(ini => (
                 <>
                   <tr
                     key={ini.id}
@@ -889,8 +1025,9 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
                         <I icon={expanded.has(ini.id) ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'} />
                       )}
                     </td>
-                    <td className="px-4 py-3 font-medium text-gray-900">{ini.name}</td>
+                    <td className="px-4 py-3 font-medium text-gray-900"><PersonaLink sapUserId={ini.sapUserId} name={ini.name} /></td>
                     <td className="px-4 py-3">{roleBadge(ini.role)}</td>
+                    <td className="px-4 py-3">{ini.status ? <StatusBadge status={ini.status} /> : <span className="text-gray-300">—</span>}</td>
                     <td className="px-4 py-3 text-gray-500 text-xs">{ini.unidad}</td>
                     <td className="px-4 py-3 text-right text-gray-700">{ini.totalReclutas}</td>
                     <td className="px-4 py-3 text-right">
@@ -905,7 +1042,7 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
 
                   {expanded.has(ini.id) && (
                     <tr key={`${ini.id}-detail`}>
-                      <td colSpan={7} className="p-0">
+                      <td colSpan={8} className="p-0">
                         <div className="bg-purple-50 border-t border-b border-purple-100 px-6 py-3">
                           <table className="w-full text-xs">
                             <thead>
@@ -923,7 +1060,7 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
                                     {r.activa
                                       ? <I icon="fa-solid fa-circle-check" className="text-green-500 text-[10px]" />
                                       : <I icon="fa-regular fa-circle" className="text-gray-300 text-[10px]" />}
-                                    {r.name}
+                                    <PersonaLink sapUserId={r.sapUserId} name={r.name} />
                                   </td>
                                   <td className="py-1.5 pr-4 text-gray-500">{r.role}</td>
                                   <td className="py-1.5 pr-4 text-right text-gray-600">{r.pedidos > 0 ? r.pedidos : '—'}</td>
@@ -943,6 +1080,17 @@ function IniciadorasPanel({ month, year }: { month: number; year: number }) {
             </tbody>
           </table>
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-gray-100 text-xs text-gray-500">
+          <span>Mostrando {ordenadas.length === 0 ? 0 : (pagina - 1) * pageSize + 1}–{Math.min(pagina * pageSize, ordenadas.length)} de {ordenadas.length}{ordenadas.length !== iniciadoras.length ? ` (filtradas de ${iniciadoras.length})` : ''}</span>
+          <div className="flex items-center gap-2">
+            <select value={pageSize} onChange={e => setPageSize(Number(e.target.value))} className="border border-gray-300 rounded px-2 py-1">
+              {[25, 50, 100].map(n => <option key={n} value={n}>{n} por página</option>)}
+            </select>
+            <button type="button" disabled={pagina <= 1} onClick={() => setPage(pagina - 1)} className="px-2 py-1 border border-gray-300 rounded disabled:opacity-40">Anterior</button>
+            <span>{pagina} / {totalPaginas}</span>
+            <button type="button" disabled={pagina >= totalPaginas} onClick={() => setPage(pagina + 1)} className="px-2 py-1 border border-gray-300 rounded disabled:opacity-40">Siguiente</button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -956,6 +1104,9 @@ function ConsultorasPanel({ month, year }: { month: number; year: number }) {
   const [loading, setLoading] = useState(false);
   const [search, setSearch]   = useState('');
   const [roleFilter, setRoleFilter] = useState<'todas' | 'consultora' | 'iniciadora' | 'diq'>('todas');
+  const [unidadF, setUnidadF] = useState('');
+  const [iniF, setIniF] = useState('');
+  const [statusF, setStatusF] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -976,8 +1127,19 @@ function ConsultorasPanel({ month, year }: { month: number; year: number }) {
     return <span className="inline-block px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-500">Consultora</span>;
   };
 
+  // Opciones de filtro por id estable (unidad = directora, iniciadora), no por nombre
+  const unidadOpts = [...new Map(data.consultoras.filter(c => c.directoraId).map(c => [c.directoraId as string, c.unidad])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const iniOpts = [...new Map(data.consultoras.filter(c => c.iniciadoraId).map(c => [c.iniciadoraId as string, c.iniciadoraName ?? ''])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const statusOpts = [...new Set(data.consultoras.map(c => c.status).filter((x): x is string => !!x))].sort();
+  const hayFiltrosC = !!(search || unidadF || iniF || statusF || roleFilter !== 'todas');
+
   const filtered = data.consultoras.filter(c =>
     (roleFilter === 'todas' || c.role === roleFilter) &&
+    (!unidadF || c.directoraId === unidadF) &&
+    (!iniF || c.iniciadoraId === iniF) &&
+    (!statusF || (statusF === '__sin__' ? !c.status : c.status === statusF)) &&
     (c.name.toLowerCase().includes(search.toLowerCase()) || c.sapUserId.toLowerCase().includes(search.toLowerCase()))
   );
 
@@ -1005,6 +1167,25 @@ function ConsultorasPanel({ month, year }: { month: number; year: number }) {
             </button>
           ))}
         </div>
+        <select value={unidadF} onChange={e => setUnidadF(e.target.value)} className="border border-gray-300 rounded-xl px-3 py-3 text-sm max-w-[220px]" aria-label="Unidad">
+          <option value="">Unidad: todas</option>
+          {unidadOpts.map(([id, nombre]) => <option key={id} value={id}>{nombre}</option>)}
+        </select>
+        <select value={iniF} onChange={e => setIniF(e.target.value)} className="border border-gray-300 rounded-xl px-3 py-3 text-sm max-w-[220px]" aria-label="Iniciadora">
+          <option value="">Iniciadora: todas</option>
+          {iniOpts.map(([id, nombre]) => <option key={id} value={id}>{nombre}</option>)}
+        </select>
+        {STATUS_BADGE_ENABLED && (
+          <select value={statusF} onChange={e => setStatusF(e.target.value)} className="border border-gray-300 rounded-xl px-3 py-3 text-sm" aria-label="Estatus SAP">
+            <option value="">Estatus SAP: todos</option>
+            {statusOpts.map(st => <option key={st} value={st}>{st}</option>)}
+            <option value="__sin__">Sin estatus</option>
+          </select>
+        )}
+        {hayFiltrosC && (
+          <button type="button" onClick={() => { setSearch(''); setRoleFilter('todas'); setUnidadF(''); setIniF(''); setStatusF(''); }}
+            className="text-sm text-gray-500 hover:text-gray-700 underline">Borrar filtros</button>
+        )}
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -1035,7 +1216,7 @@ function ConsultorasPanel({ month, year }: { month: number; year: number }) {
                         <span className="text-pink-600 text-xs font-bold">{c.name.charAt(0)}</span>
                       </div>
                       <div>
-                        <span className="font-medium text-gray-900">{c.name}</span>
+                        <PersonaLink sapUserId={c.sapUserId} name={c.name} className="font-medium text-gray-900" />
                         <p className="text-xs text-gray-400">{c.sapUserId}</p>
                       </div>
                     </div>
@@ -1067,22 +1248,1163 @@ function ConsultorasPanel({ month, year }: { month: number; year: number }) {
   );
 }
 
+// ─── Arbol manual de directoras ───────────────────────────────────────────────
+// SAP no tiene bien la relacion directora madre -> hija y TI no puede
+// corregirla, asi que se arma a mano aqui (cambia ~1 vez al mes). Solo afecta
+// la tarjeta informativa "Produccion de directoras / grupos"; NO las comisiones.
+
+interface DirArbolRow {
+  id: string; sapUserId: string; name: string; unitName: string | null;
+  madreManualId: string | null; sapMadreIds: string[];
+}
+
+const normTxt = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+function DirectoraPicker({ options, onPick, placeholder, autoFocus = false }: {
+  options: { id: string; label: string; hint?: string }[];
+  onPick: (id: string) => void;
+  placeholder: string;
+  autoFocus?: boolean;
+}) {
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const term = normTxt(q.trim());
+  const found = term.length === 0 ? [] : options.filter(o => normTxt(o.label).includes(term)).slice(0, 8);
+
+  return (
+    <div className="relative">
+      <input
+        value={q} autoFocus={autoFocus}
+        onChange={e => { setQ(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+        placeholder={placeholder}
+        className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-pink-300"
+      />
+      {open && term.length > 0 && (
+        <div className="absolute z-20 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg max-h-56 overflow-auto">
+          {found.length === 0 ? (
+            <p className="px-3 py-2 text-xs text-gray-400">Sin resultados</p>
+          ) : found.map(o => (
+            <button key={o.id} type="button"
+              onClick={() => { onPick(o.id); setQ(''); setOpen(false); }}
+              className="w-full text-left px-3 py-2 text-xs hover:bg-pink-50 border-b border-gray-50 last:border-0">
+              <span className="font-medium text-gray-800">{o.label}</span>
+              {o.hint && <span className="block text-[10px] text-gray-400">{o.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ArbolDirectorasPanel() {
+  const [rows, setRows] = useState<DirArbolRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [extraCols, setExtraCols] = useState<string[]>([]);   // madres agregadas por buscador (aun sin hijas)
+  const [addingTo, setAddingTo] = useState<string | null>(null); // nodo con el buscador de hija abierto
+
+  const load = useCallback(async () => {
+    setLoading(true); setError(null);
+    try {
+      const r = await api.get<{ directoras: DirArbolRow[] }>('/superadmin/directoras-arbol');
+      setRows(r.data.directoras);
+    } catch (e: any) {
+      setError(e?.response?.data?.error ?? 'No se pudo cargar el arbol de directoras');
+    } finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const children = new Map<string, DirArbolRow[]>();
+  for (const r of rows) {
+    if (!r.madreManualId) continue;
+    const arr = children.get(r.madreManualId) ?? [];
+    arr.push(r); children.set(r.madreManualId, arr);
+  }
+
+  // Columnas = directoras SIN madre manual que tienen hijas manuales, + las agregadas por buscador
+  const colIds = [...new Set([
+    ...rows.filter(r => !r.madreManualId && (children.get(r.id)?.length ?? 0) > 0).map(r => r.id),
+    ...extraCols.filter(id => byId.has(id) && !byId.get(id)!.madreManualId),
+  ])];
+  const cols = colIds.map(id => byId.get(id)!).sort((a, b) => a.name.localeCompare(b.name));
+
+  const ancestorsOf = (id: string) => {
+    const out = new Set<string>(); let cur = byId.get(id)?.madreManualId ?? null;
+    while (cur && !out.has(cur)) { out.add(cur); cur = byId.get(cur)?.madreManualId ?? null; }
+    return out;
+  };
+
+  const setMadre = async (hijaId: string, madreId: string | null) => {
+    setSaving(true); setError(null);
+    try {
+      await api.put(`/superadmin/directoras-arbol/${hijaId}`, { madreId });
+      setRows(prev => prev.map(r => r.id === hijaId ? { ...r, madreManualId: madreId } : r));
+      // Si la hija era una columna agregada, deja de serlo (ya cuelga de una madre)
+      if (madreId) setExtraCols(prev => prev.filter(id => id !== hijaId));
+    } catch (e: any) {
+      setError(e?.response?.data?.error ?? 'No se pudo guardar el cambio');
+    } finally { setSaving(false); setAddingTo(null); }
+  };
+
+  const quitarColumna = async (colId: string) => {
+    // Quitar la columna = quitar a todas sus hijas directas de esa madre
+    const hijas = children.get(colId) ?? [];
+    if (hijas.length > 0 && !window.confirm(`Esto quita a ${hijas.length} hija(s) de esta directora. ¿Continuar?`)) return;
+    for (const h of hijas) await setMadre(h.id, null);
+    setExtraCols(prev => prev.filter(id => id !== colId));
+  };
+
+  const hintDe = (r: DirArbolRow) => {
+    if (r.madreManualId) return `Hoy bajo: ${byId.get(r.madreManualId)?.name ?? '—'} (se movera)`;
+    const sap = r.sapMadreIds.map(id => byId.get(id)?.name).filter(Boolean);
+    return sap.length ? `SAP sugiere: ${sap.join(', ')}` : (r.unitName ?? undefined);
+  };
+
+  const Nodo = ({ d, depth }: { d: DirArbolRow; depth: number }) => {
+    const hijas = (children.get(d.id) ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
+    const bloqueadas = new Set<string>([d.id, ...ancestorsOf(d.id), ...hijas.map(h => h.id)]);
+    const opciones = rows.filter(r => !bloqueadas.has(r.id)).map(r => ({ id: r.id, label: r.name, hint: hintDe(r) }));
+    return (
+      <div className={depth > 0 ? 'ml-3 pl-3 border-l-2 border-pink-100' : ''}>
+        {depth > 0 && (
+          <div className="flex items-center justify-between gap-2 py-1.5 group">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-gray-800 truncate">{d.name}</p>
+              {d.unitName && <p className="text-[10px] text-gray-400 truncate">{d.unitName}</p>}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button type="button" title="Agregar hija a esta directora" disabled={saving}
+                onClick={() => setAddingTo(addingTo === d.id ? null : d.id)}
+                className="text-[11px] text-pink-600 hover:bg-pink-50 rounded px-1.5 py-0.5">
+                <I icon="fa-solid fa-plus" />
+              </button>
+              <button type="button" title="Quitar de esta directora" disabled={saving}
+                onClick={() => setMadre(d.id, null)}
+                className="text-[11px] text-gray-400 hover:text-red-500 hover:bg-red-50 rounded px-1.5 py-0.5">
+                <I icon="fa-solid fa-xmark" />
+              </button>
+            </div>
+          </div>
+        )}
+        {addingTo === d.id && (
+          <div className="mb-2">
+            <DirectoraPicker autoFocus options={opciones} placeholder="Buscar directora hija…"
+              onPick={id => setMadre(id, d.id)} />
+          </div>
+        )}
+        {hijas.map(h => <Nodo key={h.id} d={h} depth={depth + 1} />)}
+      </div>
+    );
+  };
+
+  const opcionesMadre = rows.filter(r => !r.madreManualId && !colIds.includes(r.id))
+    .map(r => ({ id: r.id, label: r.name, hint: r.unitName ?? undefined }));
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
+        <div>
+          <p className="text-sm font-semibold text-gray-800 flex items-center gap-2">
+            <I icon="fa-solid fa-sitemap" className="text-pink-500" />Arbol de directoras
+          </p>
+        </div>
+        <div className="max-w-sm">
+          <DirectoraPicker options={opcionesMadre} placeholder="Agregar directora madre (buscar por nombre)…"
+            onPick={id => setExtraCols(prev => [...prev, id])} />
+        </div>
+        {error && <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
+      </div>
+
+      {loading ? (
+        <div className="text-center py-10 text-gray-400"><I icon="fa-solid fa-spinner fa-spin" className="text-2xl" /></div>
+      ) : cols.length === 0 ? (
+        <div className="bg-white rounded-xl border border-dashed border-gray-300 p-10 text-center text-sm text-gray-400">
+          Aun no hay columnas. Busca arriba una directora madre para empezar.
+        </div>
+      ) : (
+        <div className="flex gap-4 overflow-x-auto pb-3 items-start">
+          {cols.map(c => {
+            const total = (function contar(id: string): number {
+              return (children.get(id) ?? []).reduce((s, h) => s + 1 + contar(h.id), 0);
+            })(c.id);
+            return (
+              <div key={c.id} className="bg-white rounded-xl border border-gray-200 shadow-sm w-72 shrink-0">
+                <div className="px-4 py-3 bg-gradient-to-r from-pink-50 to-purple-50 border-b border-gray-100 rounded-t-xl flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-gray-900 truncate">{c.name}</p>
+                    <p className="text-[11px] text-gray-500 truncate">{c.unitName ?? c.sapUserId}</p>
+                    <p className="text-[10px] text-pink-700 font-semibold mt-0.5">{total} descendiente{total === 1 ? '' : 's'}</p>
+                  </div>
+                  <button type="button" title="Quitar columna" disabled={saving} onClick={() => quitarColumna(c.id)}
+                    className="text-xs text-gray-400 hover:text-red-500 shrink-0 px-1">
+                    <I icon="fa-solid fa-xmark" />
+                  </button>
+                </div>
+                <div className="p-3 space-y-2">
+                  <DirectoraPicker
+                    options={rows.filter(r => r.id !== c.id && !ancestorsOf(c.id).has(r.id) && r.madreManualId !== c.id)
+                      .map(r => ({ id: r.id, label: r.name, hint: hintDe(r) }))}
+                    placeholder="+ Agregar hija…"
+                    onPick={id => setMadre(id, c.id)} />
+                  <Nodo d={c} depth={0} />
+                  {(children.get(c.id) ?? []).length === 0 && (
+                    <p className="text-[11px] text-gray-400 text-center py-2">Sin hijas todavia</p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Alertas: automaticas + avisos manuales ───────────────────────────────────
+// Sistema de alertas (12-oct-2026). Backend: /api/notificaciones/admin/*.
+
+interface AlertaTipo {
+  tipo: string; nombre: string; descripcion: string; variables: string[];
+  enabled: boolean; popup: boolean; titulo: string; mensaje: string;
+  defaultTitulo: string; defaultMensaje: string;
+}
+interface AvisoRow {
+  id: string; titulo: string; mensaje: string; popup: boolean;
+  audienciaLabel: string | null; recipients: number; createdAt: string;
+}
+
+function Switch({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <label className={`inline-flex items-center gap-2 text-xs text-gray-600 ${disabled ? 'opacity-40' : 'cursor-pointer'}`}>
+      <button type="button" role="switch" aria-checked={checked} disabled={disabled} onClick={() => onChange(!checked)}
+        className={`relative w-9 h-5 rounded-full transition-colors ${checked ? 'bg-pink-500' : 'bg-gray-300'}`}>
+        <span className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${checked ? 'translate-x-4' : ''}`} />
+      </button>
+      {label}
+    </label>
+  );
+}
+
+function AlertaCard({ t, onSaved }: { t: AlertaTipo; onSaved: () => void }) {
+  const [enabled, setEnabled] = useState(t.enabled);
+  const [popup, setPopup] = useState(t.popup);
+  const [titulo, setTitulo] = useState(t.titulo);
+  const [mensaje, setMensaje] = useState(t.mensaje);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const dirty = enabled !== t.enabled || popup !== t.popup || titulo !== t.titulo || mensaje !== t.mensaje;
+  const esCumple = t.tipo === 'cumpleanos';
+
+  const guardar = async (body: object) => {
+    setSaving(true); setMsg(null);
+    try {
+      await api.put(`/notificaciones/admin/config/${t.tipo}`, body);
+      setMsg({ ok: true, text: 'Guardado' });
+      onSaved();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.response?.data?.error ?? 'No se pudo guardar' });
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <div className={`bg-white rounded-xl border p-4 space-y-3 ${enabled ? 'border-gray-200' : 'border-gray-100 bg-gray-50/60'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-gray-900">{t.nombre}</p>
+          <p className="text-xs text-gray-500 mt-0.5 max-w-xl">{t.descripcion}</p>
+        </div>
+        <div className="flex items-center gap-4">
+          <Switch checked={enabled} onChange={setEnabled} label="Activa" />
+          <Switch checked={popup} onChange={setPopup} label="Popup" disabled={esCumple} />
+        </div>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <label className="text-xs text-gray-500 font-medium md:col-span-1">
+          Título
+          <input value={titulo} maxLength={120} onChange={e => setTitulo(e.target.value)}
+            className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-pink-300" />
+        </label>
+        <label className="text-xs text-gray-500 font-medium md:col-span-2">
+          Mensaje
+          <input value={mensaje} maxLength={400} onChange={e => setMensaje(e.target.value)}
+            className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-pink-300" />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] text-gray-400">
+          Variables: {t.variables.map(v => <code key={v} className="bg-gray-100 text-gray-600 rounded px-1 mr-1">{`{${v}}`}</code>)}
+        </p>
+        <div className="flex items-center gap-2">
+          {msg && <span className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-red-600'}`}>{msg.text}</span>}
+          <button type="button" disabled={saving}
+            onClick={() => { if (window.confirm('¿Restaurar el título y mensaje originales (y activarla)?')) guardar({ reset: true }); }}
+            className="text-xs text-gray-500 hover:text-gray-700 px-2 py-1">Restaurar</button>
+          <button type="button" disabled={!dirty || saving}
+            onClick={() => guardar({ enabled, popup, titulo, mensaje })}
+            className="px-4 py-1.5 rounded-lg bg-pink-600 text-white text-xs font-semibold hover:bg-pink-700 disabled:opacity-40">
+            {saving ? 'Guardando…' : 'Guardar'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Historial de directoras (pedido Padrino 15-oct-2026) ─────────────────────
+// Lista de directoras; al elegir una se ve su historial de compras (ordenes y
+// notas de credito) filtrado por mes / trimestre / semestre / año Mary Kay.
+interface HistDirectora { id: string; sapUserId: string; name: string; unitName: string | null; status: string | null; miembros: number; }
+interface HistDetalle {
+  directora: { id: string; sapUserId: string; name: string; unitName: string | null };
+  periodo: { tipo: string; year: number; n: number; label: string; desde: string; hasta: string };
+  resumen: { pedidos: number; ventasBruta: number; ncTotal: number; personalBruta: number; personalNeta: number; unidadBruta: number; unidadNeta: number; consultoras: number };
+  ordenes: { id: string; sapDocNum: number | null; sapOrderId: string; fecha: string; amount: number; status: string }[];
+  notasCredito: { id: string; sapDocNum: number; fecha: string; amount: number; comments: string | null }[];
+}
+type HistTipo = 'mensual' | 'trimestral' | 'semestral' | 'anual';
+
+const MESES_FULL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+const verFechaISO = (iso: string) => iso.split('-').reverse().join('/');
+
+// Año y numero de periodo "actual" segun el tipo (año Mary Kay: diciembre pertenece al año siguiente)
+function periodoActual(tipo: HistTipo): { year: number; n: number } {
+  const d = new Date();
+  const m = d.getMonth(); // 0..11
+  const y = d.getFullYear();
+  const mkYear = m === 11 ? y + 1 : y;
+  const q = m === 11 || m <= 1 ? 1 : m <= 4 ? 2 : m <= 7 ? 3 : 4;
+  if (tipo === 'mensual') return { year: y, n: m + 1 };
+  if (tipo === 'trimestral') return { year: mkYear, n: q };
+  if (tipo === 'semestral') return { year: mkYear, n: q <= 2 ? 1 : 2 };
+  return { year: mkYear, n: 1 };
+}
+
+function HistorialDirectorasPanel() {
+  const [lista, setLista] = useState<HistDirectora[] | null>(null);
+  const [q, setQ] = useState('');
+  const [sel, setSel] = useState<HistDirectora | null>(null);
+  const [tipo, setTipo] = useState<HistTipo>('mensual');
+  const [year, setYear] = useState(periodoActual('mensual').year);
+  const [n, setN] = useState(periodoActual('mensual').n);
+  const [data, setData] = useState<HistDetalle | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.get('/superadmin/historial-directoras').then(r => setLista(r.data.items)).catch(() => setLista([]));
+  }, []);
+
+  useEffect(() => {
+    if (!sel) return;
+    let cancelled = false;
+    setLoading(true); setError(null);
+    api.get(`/superadmin/historial-directora/${sel.id}`, { params: { tipo, year, n } })
+      .then(r => { if (!cancelled) setData(r.data); })
+      .catch(e => { if (!cancelled) { setData(null); setError(e?.response?.data?.error ?? 'No se pudo cargar el historial'); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [sel, tipo, year, n]);
+
+  const cambiarTipo = (t: HistTipo) => {
+    const p = periodoActual(t);
+    setTipo(t); setYear(p.year); setN(p.n);
+  };
+
+  const nowY = new Date().getFullYear();
+  const years = [nowY + 1, nowY, nowY - 1, nowY - 2];
+
+  // ── Lista ──
+  if (!sel) {
+    const term = q.trim().toLowerCase();
+    const filas = (lista ?? []).filter(d => !term || d.name.toLowerCase().includes(term) || (d.unitName ?? '').toLowerCase().includes(term));
+    return (
+      <div className="space-y-4">
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar directora o unidad…" className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-full sm:w-80" />
+        <div className="bg-white rounded-xl border border-gray-200 divide-y divide-gray-100">
+          {lista === null && <p className="p-6 text-center text-sm text-gray-400">Cargando…</p>}
+          {lista !== null && filas.length === 0 && <p className="p-6 text-center text-sm text-gray-400">Sin resultados.</p>}
+          {filas.map(d => (
+            <button key={d.id} type="button" onClick={() => { setSel(d); setData(null); }} className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-gray-50">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-gray-900 truncate">{d.name}</p>
+                <p className="text-xs text-gray-400 truncate">{d.unitName ?? 'Sin unidad'} · {d.sapUserId}</p>
+              </div>
+              <span className="text-xs text-gray-500 flex-shrink-0">{d.miembros} consultoras <i className="fa-solid fa-chevron-right ml-2 text-gray-300" aria-hidden="true" /></span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // ── Detalle ──
+  const r = data?.resumen;
+  return (
+    <div className="space-y-4">
+      <button type="button" onClick={() => { setSel(null); setData(null); }} className="text-sm text-pink-600 font-semibold">
+        <i className="fa-solid fa-arrow-left mr-1.5" aria-hidden="true" />Volver a directoras
+      </button>
+      <div>
+        <h3 className="text-lg font-bold text-gray-900">{sel.name}</h3>
+        <p className="text-xs text-gray-400">{sel.unitName ?? 'Sin unidad'} · {sel.sapUserId}</p>
+      </div>
+
+      {/* Filtros de periodo */}
+      <div className="bg-white rounded-xl border border-gray-200 p-4 flex flex-wrap items-end gap-3">
+        <label className="text-xs text-gray-500 font-medium">Periodo
+          <select value={tipo} onChange={e => cambiarTipo(e.target.value as HistTipo)} className="block border border-gray-300 rounded-lg px-3 py-1.5 text-sm mt-1">
+            <option value="mensual">Mes</option>
+            <option value="trimestral">Trimestre</option>
+            <option value="semestral">Semestre</option>
+            <option value="anual">Año Mary Kay</option>
+          </select>
+        </label>
+        <label className="text-xs text-gray-500 font-medium">{tipo === 'mensual' ? 'Año' : 'Año Mary Kay'}
+          <select value={year} onChange={e => setYear(parseInt(e.target.value, 10))} className="block border border-gray-300 rounded-lg px-3 py-1.5 text-sm mt-1">
+            {years.map(y => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </label>
+        {tipo === 'mensual' && (
+          <label className="text-xs text-gray-500 font-medium">Mes
+            <select value={n} onChange={e => setN(parseInt(e.target.value, 10))} className="block border border-gray-300 rounded-lg px-3 py-1.5 text-sm mt-1">
+              {MESES_FULL.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+            </select>
+          </label>
+        )}
+        {tipo === 'trimestral' && (
+          <label className="text-xs text-gray-500 font-medium">Trimestre
+            <select value={n} onChange={e => setN(parseInt(e.target.value, 10))} className="block border border-gray-300 rounded-lg px-3 py-1.5 text-sm mt-1">
+              <option value={1}>T1 (Dic–Feb)</option><option value={2}>T2 (Mar–May)</option>
+              <option value={3}>T3 (Jun–Ago)</option><option value={4}>T4 (Sep–Nov)</option>
+            </select>
+          </label>
+        )}
+        {tipo === 'semestral' && (
+          <label className="text-xs text-gray-500 font-medium">Semestre
+            <select value={n} onChange={e => setN(parseInt(e.target.value, 10))} className="block border border-gray-300 rounded-lg px-3 py-1.5 text-sm mt-1">
+              <option value={1}>S1 (Dic–May)</option><option value={2}>S2 (Jun–Nov)</option>
+            </select>
+          </label>
+        )}
+        {data && <p className="text-xs text-gray-500 pb-2">{data.periodo.label} · {verFechaISO(data.periodo.desde)} al {verFechaISO(data.periodo.hasta)}</p>}
+      </div>
+
+      {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
+      {loading && <p className="p-8 text-center text-sm text-gray-400"><i className="fa-solid fa-spinner fa-spin mr-2" aria-hidden="true" />Cargando…</p>}
+
+      {data && r && !loading && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white rounded-xl border border-gray-100 p-3"><p className="text-[11px] text-gray-500 font-medium">Compra personal (bruta)</p><p className="text-xl font-bold text-gray-900">{fmt(r.personalBruta)}</p><p className="text-[11px] text-gray-400">Neta {fmt(r.personalNeta)}</p></div>
+            <div className="bg-white rounded-xl border border-gray-100 p-3"><p className="text-[11px] text-gray-500 font-medium">Pedidos</p><p className="text-xl font-bold text-gray-900">{r.pedidos}</p><p className="text-[11px] text-gray-400">NC: {r.ncTotal > 0 ? `-${fmt(r.ncTotal)}` : '—'}</p></div>
+            <div className="bg-white rounded-xl border border-gray-100 p-3"><p className="text-[11px] text-gray-500 font-medium">Unidad completa (bruta)</p><p className="text-xl font-bold text-gray-900">{fmt(r.unidadBruta)}</p><p className="text-[11px] text-gray-400">Neta {fmt(r.unidadNeta)}</p></div>
+            <div className="bg-white rounded-xl border border-gray-100 p-3"><p className="text-[11px] text-gray-500 font-medium">Consultoras en la unidad</p><p className="text-xl font-bold text-gray-900">{r.consultoras}</p></div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+            <p className="px-4 py-3 text-sm font-bold text-gray-800 border-b border-gray-100">Compras de la directora ({data.ordenes.length})</p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 text-[11px] uppercase text-gray-500"><tr>
+                  <th className="text-left px-4 py-2">Orden SAP</th><th className="text-left px-3 py-2">Fecha</th><th className="text-right px-3 py-2">Monto bruto</th><th className="text-left px-3 py-2">Estado</th>
+                </tr></thead>
+                <tbody className="divide-y divide-gray-100">
+                  {data.ordenes.length === 0 && <tr><td colSpan={4} className="text-center text-gray-400 py-8">Sin compras en este periodo.</td></tr>}
+                  {data.ordenes.map(o => (
+                    <tr key={o.id}>
+                      <td className="px-4 py-2 font-medium text-gray-800">{o.sapDocNum ?? o.sapOrderId}</td>
+                      <td className="px-3 py-2 text-gray-600">{verFechaISO(o.fecha)}</td>
+                      <td className="px-3 py-2 text-right">{fmt(o.amount)}</td>
+                      <td className="px-3 py-2 text-xs text-gray-500">{o.status === 'pending' ? 'Pendiente' : 'Completada'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {data.notasCredito.length > 0 && (
+            <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+              <p className="px-4 py-3 text-sm font-bold text-gray-800 border-b border-gray-100">Notas de crédito ({data.notasCredito.length})</p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50 text-[11px] uppercase text-gray-500"><tr>
+                    <th className="text-left px-4 py-2">NC SAP</th><th className="text-left px-3 py-2">Fecha</th><th className="text-right px-3 py-2">Monto</th><th className="text-left px-3 py-2">Comentario</th>
+                  </tr></thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {data.notasCredito.map(c => (
+                      <tr key={c.id}>
+                        <td className="px-4 py-2 font-medium text-gray-800">{c.sapDocNum}</td>
+                        <td className="px-3 py-2 text-gray-600">{verFechaISO(c.fecha)}</td>
+                        <td className="px-3 py-2 text-right text-red-600">-{fmt(c.amount)}</td>
+                        <td className="px-3 py-2 text-xs text-gray-500">{c.comments ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// Marketing (12-oct-2026): el Super Admin ve la bitacora de cualquier persona en modo lectura.
+interface MktPersona {
+  id: string; name: string; role: string; unitName: string | null;
+  contactos: number; prospectas: number; compradoras: number; inactivas: number; nuevos: number; pendientes: number;
+  llamadas: number; noContestaron: number; whatsapp: number; visitas: number; notas: number;
+  compras: number; montoCompras: number; productos: number; interacciones: number; tasaContestadas: number | null;
+}
+interface MktStats {
+  desde: string; hasta: string; sinActividad: number;
+  totales: {
+    personasConBitacora: number; activas: number; contactos: number; prospectas: number; compradoras: number; inactivas: number;
+    nuevos: number; pendientes: number; llamadas: number; noContestaron: number; whatsapp: number; visitas: number; notas: number;
+    compras: number; montoCompras: number; productos: number;
+  };
+  porPersona: MktPersona[];
+  porDia: { fecha: string; llamadas: number; noContestaron: number; compras: number; otras: number }[];
+}
+
+function MarketingEstadisticas({ onVer }: { onVer: (p: { id: string; name: string }) => void }) {
+  const isoL = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const [desde, setDesde] = useState(() => { const d = new Date(); d.setDate(d.getDate() - 29); return isoL(d); });
+  const [hasta, setHasta] = useState(() => isoL(new Date()));
+  const [data, setData] = useState<MktStats | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [q, setQ] = useState('');
+
+  const preset = (dias: number) => {
+    const h = new Date(); const d = new Date(); d.setDate(d.getDate() - (dias - 1));
+    setDesde(isoL(d)); setHasta(isoL(h));
+  };
+
+  useEffect(() => {
+    setData(null); setErr(null);
+    api.get('/marketing/admin/estadisticas', { params: { desde, hasta } })
+      .then(r => setData(r.data))
+      .catch(e => setErr(e?.response?.data?.error ?? 'No se pudieron cargar las estadísticas'));
+  }, [desde, hasta]);
+
+  const fmtMoney = (n: number) => `RD$ ${Math.round(n).toLocaleString('es-DO')}`;
+  const t = data?.totales;
+  const term = q.trim().toLowerCase();
+  const filas = (data?.porPersona ?? []).filter(p => !term || p.name.toLowerCase().includes(term));
+  const contest = t && (t.llamadas + t.noContestaron) > 0 ? Math.round((t.llamadas / (t.llamadas + t.noContestaron)) * 100) : null;
+
+  const Kpi = ({ label, value, sub, icon, cls }: { label: string; value: string | number; sub?: string; icon: string; cls: string }) => (
+    <div className="bg-white rounded-xl border border-gray-100 p-3">
+      <p className="text-[11px] text-gray-500 font-medium"><i className={`${icon} ${cls} mr-1.5`} />{label}</p>
+      <p className="text-2xl font-bold text-gray-900 mt-0.5">{value}</p>
+      {sub && <p className="text-[11px] text-gray-400">{sub}</p>}
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="text-xs text-gray-500 font-medium">Desde
+          <input type="date" value={desde} max={hasta} onChange={e => e.target.value && setDesde(e.target.value)} className="block border border-gray-300 rounded-lg px-3 py-1.5 text-sm mt-1" />
+        </label>
+        <label className="text-xs text-gray-500 font-medium">Hasta
+          <input type="date" value={hasta} min={desde} onChange={e => e.target.value && setHasta(e.target.value)} className="block border border-gray-300 rounded-lg px-3 py-1.5 text-sm mt-1" />
+        </label>
+        {[7, 30, 90].map(n => (
+          <button key={n} type="button" onClick={() => preset(n)} className="px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-50">Últimos {n} días</button>
+        ))}
+      </div>
+
+      {err && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{err}</p>}
+      {!data && !err && <p className="p-8 text-center text-sm text-gray-400"><i className="fa-solid fa-spinner fa-spin mr-2" />Cargando…</p>}
+
+      {data && t && (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <Kpi label="Personas usando Mi CRM" value={`${t.activas}/${t.personasConBitacora}`} sub="con actividad en el período / con bitácora" icon="fa-solid fa-users" cls="text-pink-500" />
+            <Kpi label="Llamadas contestadas" value={t.llamadas} sub={contest !== null ? `${contest}% de las llamadas` : undefined} icon="fa-solid fa-phone" cls="text-blue-500" />
+            <Kpi label="No contestaron" value={t.noContestaron} icon="fa-solid fa-phone-slash" cls="text-red-500" />
+            <Kpi label="WhatsApp / visitas" value={`${t.whatsapp} / ${t.visitas}`} icon="fa-brands fa-whatsapp" cls="text-green-500" />
+            <Kpi label="Compras registradas" value={t.compras} sub={`${t.productos} productos`} icon="fa-solid fa-bag-shopping" cls="text-emerald-500" />
+            <Kpi label="Monto registrado" value={fmtMoney(t.montoCompras)} icon="fa-solid fa-money-bill-wave" cls="text-emerald-500" />
+            <Kpi label="Personas nuevas" value={t.nuevos} sub={`${t.contactos} en total`} icon="fa-solid fa-user-plus" cls="text-purple-500" />
+            <Kpi label="Seguimientos pendientes" value={t.pendientes} sub="hoy o vencidos" icon="fa-solid fa-bell" cls="text-amber-500" />
+          </div>
+
+          <div className="bg-white rounded-xl border border-gray-200 p-4">
+            <p className="text-sm font-bold text-gray-800 mb-2">Actividad por día</p>
+            <div style={{ width: '100%', height: 220 }}>
+              <ResponsiveContainer>
+                <BarChart data={data.porDia}>
+                  <XAxis dataKey="fecha" tickFormatter={(v: string) => v.slice(8) + '/' + v.slice(5, 7)} tick={{ fontSize: 10 }} interval="preserveStartEnd" />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={28} />
+                  <Tooltip labelFormatter={(v: string) => v.split('-').reverse().join('/')} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="llamadas" name="Llamadas" stackId="a" fill="#3b82f6" />
+                  <Bar dataKey="noContestaron" name="No contestó" stackId="a" fill="#ef4444" />
+                  <Bar dataKey="compras" name="Compras" stackId="a" fill="#10b981" />
+                  <Bar dataKey="otras" name="WhatsApp/visitas" stackId="a" fill="#a855f7" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 border-b border-gray-100">
+              <p className="text-sm font-bold text-gray-800">Por persona <span className="text-xs font-normal text-gray-400">· {data.sinActividad} sin actividad en el período</span></p>
+              <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar…" className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-full sm:w-56" />
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 text-[11px] uppercase text-gray-500">
+                  <tr>
+                    <th className="text-left px-3 py-2">Persona</th>
+                    <th className="px-2 py-2">Personas</th>
+                    <th className="px-2 py-2">Llamó</th>
+                    <th className="px-2 py-2">No contestó</th>
+                    <th className="px-2 py-2">% contestó</th>
+                    <th className="px-2 py-2">WA/Visita</th>
+                    <th className="px-2 py-2">Compras</th>
+                    <th className="px-2 py-2">Monto</th>
+                    <th className="px-2 py-2">Pendientes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filas.length === 0 && <tr><td colSpan={9} className="text-center text-gray-400 py-8 text-sm">Sin datos</td></tr>}
+                  {filas.map(p => (
+                    <tr key={p.id} onClick={() => onVer({ id: p.id, name: p.name })} className="hover:bg-gray-50 cursor-pointer text-center">
+                      <td className="text-left px-3 py-2">
+                        <p className="font-semibold text-gray-800">{p.name}</p>
+                        <p className="text-[11px] text-gray-400">{p.role}{p.unitName ? ` · ${p.unitName}` : ''}</p>
+                      </td>
+                      <td className="px-2 py-2">{p.contactos}</td>
+                      <td className="px-2 py-2">{p.llamadas}</td>
+                      <td className="px-2 py-2">{p.noContestaron}</td>
+                      <td className="px-2 py-2">{p.tasaContestadas !== null ? `${p.tasaContestadas}%` : '—'}</td>
+                      <td className="px-2 py-2">{p.whatsapp + p.visitas}</td>
+                      <td className="px-2 py-2">{p.compras}</td>
+                      <td className="px-2 py-2">{p.montoCompras > 0 ? fmtMoney(p.montoCompras) : '—'}</td>
+                      <td className={`px-2 py-2 ${p.pendientes > 0 ? 'text-red-600 font-semibold' : ''}`}>{p.pendientes}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function MarketingAdminPanel() {
+  const [vista, setVista] = useState<'stats' | 'bitacoras'>('stats');
+  const [sel, setSel] = useState<{ id: string; name: string } | null>(null);
+  if (sel) {
+    return (
+      <div className="space-y-4">
+        <button type="button" onClick={() => setSel(null)} className="text-sm text-pink-600 font-semibold">
+          <i className="fa-solid fa-arrow-left mr-1.5" />Volver
+        </button>
+        <h3 className="font-bold text-gray-900">Bitácora de {sel.name} <span className="text-xs font-normal text-gray-400">(solo lectura)</span></h3>
+        <MarketingView ownerId={sel.id} />
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-2">
+        {([['stats', 'Estadísticas'], ['bitacoras', 'Bitácoras']] as const).map(([k, l]) => (
+          <button key={k} type="button" onClick={() => setVista(k)}
+            className={`px-4 py-1.5 rounded-full text-sm font-semibold ${vista === k ? 'bg-pink-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{l}</button>
+        ))}
+      </div>
+      {vista === 'stats' ? <MarketingEstadisticas onVer={setSel} /> : <MarketingBitacoras onVer={setSel} />}
+    </div>
+  );
+}
+
+function MarketingBitacoras({ onVer }: { onVer: (p: { id: string; name: string }) => void }) {
+  const [items, setItems] = useState<{ id: string; name: string; role: string; unitName: string | null; contactos: number; pendientes: number }[] | null>(null);
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    api.get('/marketing/admin/duenas').then(r => setItems(r.data.items)).catch(() => setItems([]));
+  }, []);
+  const term = q.trim().toLowerCase();
+  const lista = (items ?? []).filter(i => !term || i.name.toLowerCase().includes(term));
+  return (
+    <div className="space-y-4">
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar persona…" className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-full sm:w-72" />
+      <div className="bg-white rounded-xl border border-gray-200 divide-y divide-gray-100">
+        {items === null && <p className="p-6 text-center text-sm text-gray-400">Cargando…</p>}
+        {items !== null && lista.length === 0 && <p className="p-6 text-center text-sm text-gray-400">Nadie ha registrado personas todavía.</p>}
+        {lista.map(i => (
+          <button key={i.id} type="button" onClick={() => onVer({ id: i.id, name: i.name })} className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-gray-50">
+            <div>
+              <p className="text-sm font-semibold text-gray-800">{i.name}</p>
+              <p className="text-xs text-gray-400">{i.role}{i.unitName ? ` · ${i.unitName}` : ''}</p>
+            </div>
+            <div className="text-xs text-gray-500">
+              {i.contactos} personas
+              {i.pendientes > 0 && <span className="ml-2 px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-semibold">{i.pendientes} pendientes</span>}
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AlertasPanel() {
+  const [tipos, setTipos] = useState<AlertaTipo[]>([]);
+  const [avisos, setAvisos] = useState<AvisoRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [ejecutando, setEjecutando] = useState(false);
+  const [resultado, setResultado] = useState<string | null>(null);
+
+  // Formulario de aviso manual
+  const [aTitulo, setATitulo] = useState('');
+  const [aMensaje, setAMensaje] = useState('');
+  const [aPopup, setAPopup] = useState(false);
+  const [aTipo, setATipo] = useState<'todos' | 'rol' | 'unidad' | 'persona'>('todos');
+  const [aRol, setARol] = useState('directora');
+  const [aValor, setAValor] = useState<{ id: string; label: string } | null>(null);
+  const [directoras, setDirectoras] = useState<{ id: string; name: string; unitName: string | null }[]>([]);
+  const [personas, setPersonas] = useState<{ id: string; sapUserId: string; name: string; unitName: string | null }[]>([]);
+  const [qPersona, setQPersona] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const [avisoMsg, setAvisoMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const cargar = useCallback(async () => {
+    setLoading(true); setError(null);
+    try {
+      const [c, a, d] = await Promise.all([
+        api.get<{ tipos: AlertaTipo[] }>('/notificaciones/admin/config'),
+        api.get<{ items: AvisoRow[] }>('/notificaciones/admin/avisos'),
+        api.get<{ directoras: { id: string; name: string; unitName: string | null }[] }>('/superadmin/directoras-arbol'),
+      ]);
+      setTipos(c.data.tipos); setAvisos(a.data.items); setDirectoras(d.data.directoras);
+    } catch (e: any) {
+      setError(e?.response?.data?.error ?? 'No se pudo cargar la configuración de alertas');
+    } finally { setLoading(false); }
+  }, []);
+  useEffect(() => { cargar(); }, [cargar]);
+
+  // Buscador de persona (audiencia = persona)
+  useEffect(() => {
+    if (aTipo !== 'persona' || qPersona.trim().length < 2) { setPersonas([]); return; }
+    const t = setTimeout(async () => {
+      try {
+        const r = await api.get<typeof personas>('/superadmin/search', { params: { q: qPersona.trim() } });
+        setPersonas(r.data);
+      } catch { setPersonas([]); }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [qPersona, aTipo]);
+
+  const ejecutar = async (silencioso?: boolean) => {
+    setEjecutando(true); setResultado(null);
+    try {
+      const r = await api.post<{ total: number; silencioso: boolean; porTipo: Record<string, number>; ms: number }>(
+        '/notificaciones/admin/ejecutar', silencioso === undefined ? {} : { silencioso });
+      const detalle = Object.entries(r.data.porTipo).filter(([, n]) => n > 0).map(([k, n]) => `${k}: ${n}`).join(', ');
+      setResultado(`${r.data.total} alertas nuevas${r.data.silencioso ? ' (guardadas en silencio, sin popup)' : ''}${detalle ? ` — ${detalle}` : ''} · ${r.data.ms} ms`);
+    } catch (e: any) {
+      setResultado(e?.response?.data?.error ?? 'No se pudo ejecutar');
+    } finally { setEjecutando(false); }
+  };
+
+  const audienciaLista =
+    aTipo === 'todos' || aTipo === 'rol' || ((aTipo === 'unidad' || aTipo === 'persona') && !!aValor);
+  const puedeEnviar = aTitulo.trim() && aMensaje.trim() && audienciaLista && !enviando;
+
+  const enviar = async () => {
+    const valor = aTipo === 'rol' ? aRol : aTipo === 'todos' ? undefined : aValor?.id;
+    const destino = aTipo === 'todos' ? 'TODOS los usuarios' : aTipo === 'rol' ? `todas las ${aRol === 'diq' ? 'DEC' : aRol + 's'}` : aValor?.label;
+    if (!window.confirm(`Se enviará este aviso a ${destino}. ¿Confirmas?`)) return;
+    setEnviando(true); setAvisoMsg(null);
+    try {
+      const r = await api.post<{ recipients: number }>('/notificaciones/admin/avisos', {
+        titulo: aTitulo.trim(), mensaje: aMensaje.trim(), popup: aPopup,
+        audiencia: { tipo: aTipo, ...(valor ? { valor } : {}) },
+      });
+      setAvisoMsg({ ok: true, text: `Aviso enviado a ${r.data.recipients} ${r.data.recipients === 1 ? 'persona' : 'personas'}` });
+      setATitulo(''); setAMensaje(''); setAPopup(false); setAValor(null); setQPersona('');
+      cargar();
+    } catch (e: any) {
+      setAvisoMsg({ ok: false, text: e?.response?.data?.error ?? 'No se pudo enviar' });
+    } finally { setEnviando(false); }
+  };
+
+  if (loading) return <div className="text-center py-10 text-gray-400"><I icon="fa-solid fa-spinner fa-spin" className="text-2xl" /></div>;
+
+  return (
+    <div className="space-y-6">
+      {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-4 py-2">{error}</p>}
+
+      {/* Automáticas */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-gray-900"><I icon="fa-solid fa-bolt" className="text-pink-500 mr-2" />Alertas automáticas</h2>
+            <p className="text-xs text-gray-500 mt-0.5">Se generan solas cada 15 minutos. Activa o desactiva cada una, define si lleva popup y edita el texto.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={ejecutando} onClick={() => ejecutar()}
+              className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50">
+              {ejecutando ? 'Ejecutando…' : 'Ejecutar ahora'}
+            </button>
+            <button type="button" disabled={ejecutando}
+              onClick={() => { if (window.confirm('Guarda como YA LEÍDAS (sin popup) todas las alertas que correspondan hoy. Útil para no inundar a todos al activar el sistema. ¿Continuar?')) ejecutar(true); }}
+              className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50">
+              Ejecutar en silencio
+            </button>
+          </div>
+        </div>
+        {resultado && <p className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">{resultado}</p>}
+        {tipos.map(t => <AlertaCard key={`${t.tipo}:${t.enabled}:${t.popup}:${t.titulo}:${t.mensaje}`} t={t} onSaved={cargar} />)}
+        <p className="text-[11px] text-gray-400">
+          La primera vez que corre el sistema las alertas que ya correspondían se guardan en silencio (leídas y sin popup) para no avisar de golpe a todo el mundo.
+        </p>
+      </section>
+
+      {/* Aviso manual */}
+      <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
+        <div>
+          <h2 className="text-sm font-bold text-gray-900"><I icon="fa-solid fa-bullhorn" className="text-blue-500 mr-2" />Enviar aviso manual</h2>
+          <p className="text-xs text-gray-500 mt-0.5">Llega a la campanita de cada destinatario, y como popup si lo marcas.</p>
+        </div>
+        <label className="block text-xs text-gray-500 font-medium">
+          Título
+          <input value={aTitulo} maxLength={120} onChange={e => setATitulo(e.target.value)}
+            className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-pink-300" />
+        </label>
+        <label className="block text-xs text-gray-500 font-medium">
+          Mensaje
+          <textarea value={aMensaje} maxLength={400} rows={3} onChange={e => setAMensaje(e.target.value)}
+            className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-pink-300" />
+        </label>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-xs text-gray-500 font-medium">
+            Destinatarias
+            <select value={aTipo} onChange={e => { setATipo(e.target.value as typeof aTipo); setAValor(null); setQPersona(''); }}
+              className="mt-1 block border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-pink-300">
+              <option value="todos">Todos</option>
+              <option value="rol">Por rol</option>
+              <option value="unidad">Una unidad</option>
+              <option value="persona">Una persona</option>
+            </select>
+          </label>
+          {aTipo === 'rol' && (
+            <select value={aRol} onChange={e => setARol(e.target.value)}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-pink-300">
+              <option value="directora">Directoras</option>
+              <option value="consultora">Consultoras</option>
+              <option value="diq">DEC</option>
+              <option value="iniciadora">Iniciadoras</option>
+            </select>
+          )}
+          {aTipo === 'unidad' && (
+            <div className="w-64">
+              {aValor ? (
+                <button type="button" onClick={() => setAValor(null)} className="text-sm text-pink-700 font-medium">
+                  {aValor.label} <span className="text-gray-400">✕</span>
+                </button>
+              ) : (
+                <DirectoraPicker placeholder="Buscar directora / unidad…"
+                  options={directoras.map(d => ({ id: d.id, label: d.name, hint: d.unitName ?? undefined }))}
+                  onPick={id => { const d = directoras.find(x => x.id === id); if (d) setAValor({ id, label: `Unidad de ${d.name}` }); }} />
+              )}
+            </div>
+          )}
+          {aTipo === 'persona' && (
+            <div className="w-64 relative">
+              {aValor ? (
+                <button type="button" onClick={() => setAValor(null)} className="text-sm text-pink-700 font-medium">
+                  {aValor.label} <span className="text-gray-400">✕</span>
+                </button>
+              ) : (
+                <>
+                  <input value={qPersona} onChange={e => setQPersona(e.target.value)} placeholder="Buscar por nombre…"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-300" />
+                  {personas.length > 0 && (
+                    <div className="absolute z-20 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg max-h-56 overflow-auto">
+                      {personas.map(p => (
+                        <button key={p.id} type="button" onClick={() => { setAValor({ id: p.sapUserId, label: p.name }); setPersonas([]); }}
+                          className="w-full text-left px-3 py-2 text-xs hover:bg-pink-50 border-b border-gray-50 last:border-0">
+                          <span className="font-medium text-gray-800">{p.name}</span>
+                          <span className="block text-[10px] text-gray-400">{p.sapUserId}{p.unitName ? ` · ${p.unitName}` : ''}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          <Switch checked={aPopup} onChange={setAPopup} label="Mostrar también como popup" />
+        </div>
+        <div className="flex items-center gap-3">
+          <button type="button" disabled={!puedeEnviar} onClick={enviar}
+            className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-40">
+            {enviando ? 'Enviando…' : 'Enviar aviso'}
+          </button>
+          {avisoMsg && <span className={`text-xs ${avisoMsg.ok ? 'text-emerald-600' : 'text-red-600'}`}>{avisoMsg.text}</span>}
+        </div>
+      </section>
+
+      {/* Historial */}
+      <section className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+        <p className="px-5 py-3 text-sm font-bold text-gray-900 border-b border-gray-100">Avisos enviados</p>
+        {avisos.length === 0 ? (
+          <p className="px-5 py-8 text-center text-sm text-gray-400">Aún no has enviado avisos.</p>
+        ) : (
+          <div className="divide-y divide-gray-100">
+            {avisos.map(a => (
+              <div key={a.id} className="px-5 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-gray-800">{a.titulo}{a.popup && <span className="ml-2 text-[10px] font-semibold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">Popup</span>}</p>
+                  <p className="text-[11px] text-gray-400">{new Date(a.createdAt).toLocaleString('es-DO')}</p>
+                </div>
+                <p className="text-xs text-gray-500 mt-0.5">{a.mensaje}</p>
+                <p className="text-[11px] text-gray-400 mt-1">{a.audienciaLabel ?? '—'} · {a.recipients} {a.recipients === 1 ? 'destinatario' : 'destinatarios'}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// ─── Usuarios del sistema (pedido Padrino 16-oct-2026) ─────────────────────────
+// Empleados con login propio y permisos de SOLO LECTURA por modulo. Nunca se
+// eliminan (solo se desactivan) y nadie puede editar ni desactivar su propio usuario.
+interface UsuarioRow {
+  id: string; usuario: string; name: string; email: string | null; tipo: 'superadmin' | 'empleado';
+  isActive: boolean; permissions: string[]; esPropio: boolean; editable: boolean; createdAt: string;
+}
+interface ModuloOpt { key: string; label: string; }
+
+function UsuariosPanel() {
+  const [items, setItems] = useState<UsuarioRow[] | null>(null);
+  const [modulos, setModulos] = useState<ModuloOpt[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState<{ id: string | null; name: string; usuario: string; email: string; password: string; permissions: string[]; tipo: 'empleado' | 'superadmin' } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  const cargar = useCallback(async () => {
+    try {
+      const r = await api.get<{ modulos: ModuloOpt[]; items: UsuarioRow[] }>('/usuarios');
+      setItems(r.data.items); setModulos(r.data.modulos.filter(m => m.key !== 'alertas')); setError(null);
+    } catch (e: any) { setError(e?.response?.data?.error ?? 'No se pudieron cargar los usuarios'); }
+  }, []);
+  useEffect(() => { cargar(); }, [cargar]);
+
+  const nuevo = () => { setFormErr(null); setForm({ id: null, name: '', usuario: '', email: '', password: '', permissions: [], tipo: 'empleado' }); };
+  const editar = (u: UsuarioRow) => { setFormErr(null); setForm({ id: u.id, name: u.name, usuario: u.usuario, email: u.email ?? '', password: '', permissions: u.permissions, tipo: u.tipo }); };
+
+  const toggleP = (k: string) => setForm(f => f ? ({ ...f, permissions: f.permissions.includes(k) ? f.permissions.filter(x => x !== k) : [...f.permissions, k] }) : f);
+
+  const guardar = async () => {
+    if (!form) return;
+    setSaving(true); setFormErr(null);
+    try {
+      if (form.id) {
+        await api.put(`/usuarios/${form.id}`, {
+          name: form.name, email: form.email, ...(form.tipo === 'empleado' ? { permissions: form.permissions } : {}),
+          ...(form.password ? { password: form.password } : {}),
+        });
+      } else {
+        await api.post('/usuarios', { name: form.name, usuario: form.usuario, email: form.email, password: form.password, tipo: form.tipo, permissions: form.permissions });
+      }
+      setForm(null); await cargar();
+    } catch (e: any) { setFormErr(e?.response?.data?.error ?? 'No se pudo guardar'); }
+    finally { setSaving(false); }
+  };
+
+  const cambiarEstado = async (u: UsuarioRow) => {
+    const accion = u.isActive ? 'desactivar' : 'activar';
+    if (!window.confirm(`¿Seguro que quieres ${accion} a ${u.name}?${u.isActive ? ' No podrá iniciar sesión hasta que lo actives de nuevo.' : ''}`)) return;
+    try { await api.patch(`/usuarios/${u.id}/estado`, { isActive: !u.isActive }); await cargar(); }
+    catch (e: any) { setError(e?.response?.data?.error ?? 'No se pudo cambiar el estado'); }
+  };
+
+  const labelDe = (k: string) => modulos.find(m => m.key === k)?.label ?? k;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-gray-500 max-w-xl">
+          Empleados con usuario y contraseña propios que ven <strong>solo lectura</strong> los módulos que les asignes.
+          Los usuarios no se eliminan: se desactivan. No puedes editar ni desactivar tu propio usuario.
+        </p>
+        <button type="button" onClick={nuevo} className="px-4 py-2 rounded-lg bg-pink-600 text-white text-sm font-semibold hover:bg-pink-700">
+          <I icon="fa-solid fa-plus" className="mr-1.5" />Nuevo usuario
+        </button>
+      </div>
+      {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
+
+      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 text-[11px] uppercase text-gray-500"><tr>
+              <th className="text-left px-4 py-2">Usuario</th><th className="text-left px-3 py-2">Módulos</th>
+              <th className="text-center px-3 py-2">Estado</th><th className="text-right px-4 py-2">Acciones</th>
+            </tr></thead>
+            <tbody className="divide-y divide-gray-100">
+              {items === null && <tr><td colSpan={4} className="text-center text-gray-400 py-8">Cargando…</td></tr>}
+              {items !== null && items.length === 0 && <tr><td colSpan={4} className="text-center text-gray-400 py-8">Aún no hay usuarios.</td></tr>}
+              {(items ?? []).map(u => (
+                <tr key={u.id} className={u.isActive ? '' : 'bg-gray-50 opacity-70'}>
+                  <td className="px-4 py-3">
+                    <p className="font-semibold text-gray-900">{u.name}{u.esPropio && <span className="ml-2 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">Tú</span>}</p>
+                    <p className="text-xs text-gray-400">{u.usuario}{u.email ? ` · ${u.email}` : ''}</p>
+                  </td>
+                  <td className="px-3 py-3">
+                    {u.tipo === 'superadmin'
+                      ? <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-700"><I icon="fa-solid fa-crown" className="mr-1" />Super Admin (acceso total)</span>
+                      : u.permissions.length === 0
+                        ? <span className="text-xs text-gray-400">Sin módulos</span>
+                        : <div className="flex flex-wrap gap-1">{u.permissions.map(k => <span key={k} className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-pink-50 text-pink-700">{labelDe(k)}</span>)}</div>}
+                  </td>
+                  <td className="px-3 py-3 text-center">
+                    <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${u.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-200 text-gray-600'}`}>{u.isActive ? 'Activo' : 'Desactivado'}</span>
+                  </td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    {u.editable ? (
+                      <>
+                        <button type="button" onClick={() => editar(u)} className="text-xs font-semibold text-gray-600 hover:text-pink-600 mr-3"><I icon="fa-solid fa-pen" className="mr-1" />Editar</button>
+                        <button type="button" onClick={() => cambiarEstado(u)} className={`text-xs font-semibold ${u.isActive ? 'text-gray-600 hover:text-red-600' : 'text-emerald-700 hover:text-emerald-800'}`}>
+                          <I icon={u.isActive ? 'fa-solid fa-user-slash' : 'fa-solid fa-user-check'} className="mr-1" />{u.isActive ? 'Desactivar' : 'Activar'}
+                        </button>
+                      </>
+                    ) : <span className="text-[11px] text-gray-300">{u.esPropio ? 'Tu usuario no se puede editar' : 'Protegido'}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {form && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="absolute inset-0 bg-black/50" onClick={() => setForm(null)} />
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h2 className="font-bold text-gray-900">{form.id ? 'Editar usuario' : 'Nuevo usuario'}</h2>
+              <button type="button" onClick={() => setForm(null)} aria-label="Cerrar" className="text-gray-400 hover:text-gray-600"><I icon="fa-solid fa-xmark" /></button>
+            </div>
+            <div className="p-5 space-y-3">
+              {!form.id && (
+                <div className="flex gap-2">
+                  {([['empleado', 'Empleado (solo lectura)'], ['superadmin', 'Super Admin (acceso total)']] as const).map(([k, l]) => (
+                    <button key={k} type="button" onClick={() => setForm({ ...form, tipo: k })}
+                      className={`flex-1 text-xs font-semibold px-3 py-2 rounded-lg border ${form.tipo === k ? 'bg-pink-600 text-white border-pink-600' : 'bg-white text-gray-600 border-gray-300'}`}>{l}</button>
+                  ))}
+                </div>
+              )}
+              <label className="block text-xs font-medium text-gray-500">Nombre completo *
+                <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} maxLength={120} className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-xs font-medium text-gray-500">Usuario (para iniciar sesión) *
+                  <input value={form.usuario} disabled={!!form.id} onChange={e => setForm({ ...form, usuario: e.target.value.toLowerCase() })} maxLength={30} autoComplete="off"
+                    className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm disabled:bg-gray-100" placeholder="ej. maria.gomez" />
+                </label>
+                <label className="block text-xs font-medium text-gray-500">Correo (opcional)
+                  <input value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+                </label>
+              </div>
+              <label className="block text-xs font-medium text-gray-500">{form.id ? 'Nueva contraseña (dejar vacío para no cambiarla)' : 'Contraseña inicial * (mínimo 8 caracteres)'}
+                <input type="password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} autoComplete="new-password" className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+              </label>
+              {form.tipo === 'superadmin' && <p className="text-xs bg-yellow-50 border border-yellow-200 text-yellow-800 rounded-lg px-3 py-2">Un Super Admin tiene acceso total y puede modificar datos. Úsalo solo con personas de máxima confianza.</p>}
+              {form.tipo === 'empleado' && (() => {
+                const MENU_KEYS = ['reportes', 'llaverosa', 'estrellas', 'rutarosa', 'compras'];
+                const grupos = [
+                  { titulo: 'Pestañas del Panel', items: modulos.filter(m => !MENU_KEYS.includes(m.key)) },
+                  { titulo: 'Menú izquierdo', items: modulos.filter(m => MENU_KEYS.includes(m.key)).map(m => ({ ...m, label: m.label.replace('Menú: ', '') })) },
+                ];
+                const todos = form.permissions.length === modulos.length;
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-medium text-gray-500">Módulos que puede ver (solo lectura)</p>
+                      <button type="button" className="text-[11px] font-semibold text-pink-600"
+                        onClick={() => setForm({ ...form, permissions: todos ? [] : modulos.map(m => m.key) })}>
+                        {todos ? 'Quitar todos' : 'Marcar todos (y desmarcar los que no)'}
+                      </button>
+                    </div>
+                    {grupos.map(g => (
+                      <div key={g.titulo}>
+                        <p className="text-[11px] font-semibold text-gray-400 uppercase mb-1">{g.titulo}</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {g.items.map(m => (
+                            <label key={m.key} className="flex items-center gap-2 text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2 cursor-pointer">
+                              <input type="checkbox" checked={form.permissions.includes(m.key)} onChange={() => toggleP(m.key)} />{m.label}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+              {formErr && <p className="text-xs text-red-600">{formErr}</p>}
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => setForm(null)} className="px-3 py-2 text-sm text-gray-500">Cancelar</button>
+                <button type="button" disabled={saving || form.name.trim().length < 2 || (!form.id && (form.usuario.length < 3 || form.password.length < 8))} onClick={guardar}
+                  className="px-5 py-2 rounded-lg bg-pink-600 text-white text-sm font-semibold hover:bg-pink-700 disabled:opacity-40">
+                  {saving ? 'Guardando…' : 'Guardar'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Pagina principal ─────────────────────────────────────────────────────────
 
-type SuperAdminTab = 'ranking' | 'directoras' | 'metas' | 'persona' | 'unidad' | 'iniciadoras' | 'consultoras';
-const VALID_TABS: SuperAdminTab[] = ['ranking', 'directoras', 'metas', 'persona', 'unidad', 'iniciadoras', 'consultoras'];
+type SuperAdminTab = 'ranking' | 'directoras' | 'metas' | 'persona' | 'unidad' | 'iniciadoras' | 'consultoras' | 'arbol' | 'alertas' | 'crm' | 'historial' | 'usuarios' | 'fechas' | 'calificacion';
+const VALID_TABS: SuperAdminTab[] = ['ranking', 'directoras', 'metas', 'persona', 'unidad', 'iniciadoras', 'consultoras', 'arbol', 'alertas', 'crm', 'historial', 'usuarios', 'fechas', 'calificacion'];
 function parseTab(raw: string | null): SuperAdminTab {
   return VALID_TABS.includes(raw as SuperAdminTab) ? (raw as SuperAdminTab) : 'ranking';
 }
 
 export default function SuperAdminPage() {
   const now = new Date();
+  const authUser = useAuthStore(st => st.user);
+  const esEmpleado = authUser?.role === 'empleado' && !authUser?.isSuperAdmin;
+  const permisos = authUser?.permissions ?? [];
+  const TAB_KEYS = ['ranking','directoras','metas','iniciadoras','persona','unidad','consultoras','arbol','historial','alertas','crm'];
+  const sinModulos = esEmpleado && !permisos.some(k => TAB_KEYS.includes(k));
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [year, setYear]   = useState(now.getFullYear());
   const { tab: tabParam } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<SuperAdminTab>(() => parseTab(tabParam ?? null));
+  const soloLectura = esEmpleado;
+  // Empleado: los modulos con acciones de edicion se muestran sin interaccion (el backend tambien las bloquea)
+  const roWrap = (node: React.ReactNode) => soloLectura ? (
+    <div className="space-y-3">
+      <p className="text-xs text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2"><I icon="fa-solid fa-eye" className="mr-1.5" />Modo solo lectura</p>
+      <div className="pointer-events-none select-none" aria-disabled="true">{node}</div>
+    </div>
+  ) : node;
 
   // Sincroniza el estado con el path param (navegación externa, ej: sidebar)
   useEffect(() => {
@@ -1104,7 +2426,7 @@ export default function SuperAdminPage() {
     } finally { setLoading(false); }
   }, [month, year]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (!sinModulos) load(); }, [load, sinModulos]);
 
   const years = Array.from({ length: 4 }, (_, i) => now.getFullYear() - i);
 
@@ -1116,7 +2438,23 @@ export default function SuperAdminPage() {
     { key: 'persona',     icon: 'fa-solid fa-magnifying-glass', label: 'Buscar Persona'   },
     { key: 'unidad',      icon: 'fa-solid fa-building',         label: 'Ver Unidad'       },
     { key: 'consultoras', icon: 'fa-solid fa-users',            label: 'Consultoras'      },
+    { key: 'arbol',       icon: 'fa-solid fa-sitemap',          label: 'Arbol Directoras' },
+    { key: 'alertas',     icon: 'fa-solid fa-bell',             label: 'Alertas'          },
+    { key: 'historial',   icon: 'fa-solid fa-clock-rotate-left', label: 'Historial Directoras' },
+    { key: 'crm',         icon: 'fa-solid fa-address-book',     label: 'CRM'              },
+    { key: 'usuarios',    icon: 'fa-solid fa-user-shield',      label: 'Usuarios'         },
+    { key: 'calificacion', icon: 'fa-solid fa-medal',           label: 'Calificadas'      },
+    { key: 'fechas',      icon: 'fa-solid fa-calendar-check',   label: 'Fechas de compra' },
   ];
+  // Super Admin: todas. Empleado: solo los modulos asignados (solo lectura). 'usuarios' es solo del Super Admin.
+  // Pestaña Alertas oculta a pedido de Padrino (19-oct-2026). Poner ALERTAS_VISIBLE en true para reactivarla.
+  const ALERTAS_VISIBLE = false;
+  const TABS_VISIBLES = TABS.filter(t => (t.key !== 'alertas' || ALERTAS_VISIBLE) && (esEmpleado ? permisos.includes(t.key) : true));
+  const tabPermitida = (t: SuperAdminTab) => TABS_VISIBLES.some(x => x.key === t);
+  useEffect(() => {
+    if (esEmpleado && TABS_VISIBLES.length > 0 && !tabPermitida(tab)) goTab(TABS_VISIBLES[0].key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [esEmpleado, tab, permisos.join(',')]);
 
   const r = data?.resumen;
 
@@ -1128,9 +2466,9 @@ export default function SuperAdminPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-              <I icon="fa-solid fa-crown" className="text-yellow-500" />Super Admin
+              <I icon="fa-solid fa-crown" className="text-yellow-500" />{esEmpleado ? 'Panel' : 'Super Admin'}
             </h1>
-            <p className="text-sm text-gray-500 mt-0.5">Vista global del negocio</p>
+            <p className="text-sm text-gray-500 mt-0.5">{esEmpleado ? 'Vista global del negocio (solo lectura)' : 'Vista global del negocio'}</p>
           </div>
           <div className="flex items-center gap-2">
             <select value={month} onChange={e => setMonth(Number(e.target.value))} className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-300">
@@ -1208,7 +2546,7 @@ export default function SuperAdminPage() {
 
         {/* Tabs */}
         <div className="flex gap-1 bg-gray-100 p-1 rounded-xl w-fit flex-wrap">
-          {TABS.map(t => (
+          {TABS_VISIBLES.map(t => (
             <button key={t.key} onClick={() => goTab(t.key)}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${tab === t.key ? 'bg-white shadow text-pink-700' : 'text-gray-500 hover:text-gray-700'}`}>
               <I icon={t.icon} className="text-xs" />{t.label}
@@ -1262,12 +2600,20 @@ export default function SuperAdminPage() {
           </div>
         )}
 
-        {tab === 'metas'        && <MetasPanel month={month} year={year} />}
+        {sinModulos && <p className="bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-xl px-4 py-3">{permisos.length > 0 ? 'Usa el menú de la izquierda para abrir tus módulos.' : 'Tu usuario aún no tiene módulos asignados. Pide al administrador que te asigne los que necesitas.'}</p>}
+        {tab === 'metas'        && roWrap(<MetasPanel month={month} year={year} />)}
         {!loading && data && tab === 'directoras' && <DirectorasPanel unidades={data.unidades} month={month} year={year} />}
         {tab === 'iniciadoras'  && <IniciadorasPanel month={month} year={year} />}
         {tab === 'persona'      && <BuscarPersona month={month} year={year} />}
         {tab === 'unidad'       && data && <VerUnidad month={month} year={year} unidades={data.unidades} />}
         {tab === 'consultoras'  && <ConsultorasPanel month={month} year={year} />}
+        {tab === 'arbol'        && roWrap(<ArbolDirectorasPanel />)}
+        {tab === 'alertas' && ALERTAS_VISIBLE && roWrap(<AlertasPanel />)}
+        {tab === 'usuarios' && !esEmpleado && <UsuariosPanel />}
+        {tab === 'fechas'   && !esEmpleado && <FechasCompraPanel />}
+        {tab === 'calificacion' && !esEmpleado && <CalificacionPanel />}
+        {tab === 'historial'    && <HistorialDirectorasPanel />}
+        {tab === 'crm'          && <MarketingAdminPanel />}
 
       </div>
     </Layout>

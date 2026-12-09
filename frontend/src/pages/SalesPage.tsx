@@ -13,6 +13,7 @@ interface PersonaRow {
   sapUserId: string; nombre: string; rol: string;
   unidad: string; directora: string;
   totalBruta: number; totalNeta: number; pedidos: number; promedio: number;
+  directoraId?: string | null; iniciadoraId?: string | null; iniciadoraNombre?: string | null; status?: string | null;
 }
 interface UnidadRow {
   unidad: string; directora: string; miembros: number;
@@ -44,6 +45,18 @@ function SuperAdminSalesView() {
   const [loading,   setLoading]   = useState(false);
   const [error,     setError]     = useState<string | null>(null);
 
+  // Filtros de la tabla (del lado del cliente; todos se combinan). Vacio = sin filtro.
+  const [q, setQ] = useState('');
+  const [fRol, setFRol] = useState('');
+  const [fIni, setFIni] = useState('');
+  const [fStatus, setFStatus] = useState('');
+  const [fr, setFr] = useState({ bMin: '', bMax: '', pMin: '', pMax: '' });
+  const setR = (k: keyof typeof fr, v: string) => setFr(p => ({ ...p, [k]: v }));
+  const num = (v: string) => (v.trim() === '' ? null : Number(v));
+  const hayFiltros = !!(q || fRol || fIni || fStatus || Object.values(fr).some(v => v !== ''));
+  const limpiarTabla = () => { setQ(''); setFRol(''); setFIni(''); setFStatus(''); setFr({ bMin: '', bMax: '', pMin: '', pMax: '' }); };
+  const enRango = (v: number, a: string, b: string) => { const lo = num(a), hi = num(b); return (lo === null || v >= lo) && (hi === null || v <= hi); };
+
   // Cargar lista de unidades para el filtro
   useEffect(() => {
     api.get<{ unidades: { directoraId: string; nombre: string; unidad: string }[] }>(
@@ -66,8 +79,22 @@ function SuperAdminSalesView() {
 
   useEffect(() => { fetchReport(); }, [fetchReport]);
 
-  const totalBruta = data?.porPersona.reduce((s, r) => s + r.totalBruta, 0) ?? 0;
-  const totalPedidos = data?.porPersona.reduce((s, r) => s + r.pedidos, 0) ?? 0;
+  const ql = q.trim().toLowerCase();
+  const personas = (data?.porPersona ?? []).filter(r =>
+    (!ql || r.nombre.toLowerCase().includes(ql) || r.sapUserId.toLowerCase().includes(ql) || r.unidad.toLowerCase().includes(ql)) &&
+    (!fRol || r.rol === fRol) &&
+    (!fIni || r.iniciadoraId === fIni) &&
+    (!fStatus || (fStatus === '__sin__' ? !r.status : r.status === fStatus)) &&
+    enRango(r.totalBruta, fr.bMin, fr.bMax) && enRango(r.pedidos, fr.pMin, fr.pMax));
+  const unidadesF = (data?.porUnidad ?? []).filter(r =>
+    (!ql || r.unidad.toLowerCase().includes(ql) || r.directora.toLowerCase().includes(ql)) &&
+    enRango(r.totalBruta, fr.bMin, fr.bMax) && enRango(r.pedidos, fr.pMin, fr.pMax));
+  const iniOpts = [...new Map((data?.porPersona ?? []).filter(r => r.iniciadoraId).map(r => [r.iniciadoraId as string, r.iniciadoraNombre ?? ''])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const statusOpts = [...new Set((data?.porPersona ?? []).map(r => r.status).filter((x): x is string => !!x))].sort();
+  // Totales: siguen a los filtros de la tabla
+  const totalBruta = personas.reduce((s, r) => s + r.totalBruta, 0);
+  const totalPedidos = personas.reduce((s, r) => s + r.pedidos, 0);
 
   return (
     <Layout>
@@ -121,7 +148,7 @@ function SuperAdminSalesView() {
                 </div>
                 <div className="text-right">
                   <p className="text-xs text-gray-400">Personas</p>
-                  <p className="text-lg font-bold text-gray-700">{data.totalRegistros}</p>
+                  <p className="text-lg font-bold text-gray-700">{personas.length}</p>
                 </div>
               </div>
             )}
@@ -139,6 +166,50 @@ function SuperAdminSalesView() {
             </div>
           </div>
 
+          {/* Filtros de la tabla */}
+          <div className="bg-white rounded-xl border border-gray-200 p-4 flex flex-wrap items-end gap-3">
+            <input type="text" value={q} onChange={e => setQ(e.target.value)}
+              placeholder={tab === 'persona' ? 'Buscar nombre, código o unidad...' : 'Buscar unidad o directora...'}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-full sm:w-64" />
+            {tab === 'persona' && (
+              <>
+                <select value={fRol} onChange={e => setFRol(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-2 text-sm" aria-label="Rol">
+                  <option value="">Rol: todos</option>
+                  <option value="directora">Directora</option>
+                  <option value="consultora">Consultora</option>
+                  <option value="iniciadora">Iniciadora</option>
+                  <option value="diq">DEC</option>
+                </select>
+                <select value={fIni} onChange={e => setFIni(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-2 text-sm max-w-[220px]" aria-label="Iniciadora">
+                  <option value="">Iniciadora: todas</option>
+                  {iniOpts.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
+                </select>
+                <select value={fStatus} onChange={e => setFStatus(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-2 text-sm" aria-label="Estatus SAP">
+                  <option value="">Estatus SAP: todos</option>
+                  {statusOpts.map(st => <option key={st} value={st}>{st}</option>)}
+                  <option value="__sin__">Sin estatus</option>
+                </select>
+              </>
+            )}
+            <div>
+              <p className="text-xs text-gray-400 mb-1">Compra bruta (RD$)</p>
+              <div className="flex items-center gap-1">
+                <input type="number" min={0} placeholder="Mín" value={fr.bMin} onChange={e => setR('bMin', e.target.value)} className="w-28 border border-gray-300 rounded-lg px-2 py-2 text-sm" />
+                <span className="text-gray-300">–</span>
+                <input type="number" min={0} placeholder="Máx" value={fr.bMax} onChange={e => setR('bMax', e.target.value)} className="w-28 border border-gray-300 rounded-lg px-2 py-2 text-sm" />
+              </div>
+            </div>
+            <div>
+              <p className="text-xs text-gray-400 mb-1">Pedidos</p>
+              <div className="flex items-center gap-1">
+                <input type="number" min={0} placeholder="Mín" value={fr.pMin} onChange={e => setR('pMin', e.target.value)} className="w-20 border border-gray-300 rounded-lg px-2 py-2 text-sm" />
+                <span className="text-gray-300">–</span>
+                <input type="number" min={0} placeholder="Máx" value={fr.pMax} onChange={e => setR('pMax', e.target.value)} className="w-20 border border-gray-300 rounded-lg px-2 py-2 text-sm" />
+              </div>
+            </div>
+            {hayFiltros && <button type="button" onClick={limpiarTabla} className="text-sm text-gray-500 hover:text-gray-700 underline pb-2">Borrar filtros</button>}
+          </div>
+
           {/* Tabla Por Persona */}
           {loading && <LoadingSpinner message="Cargando reporte..." />}
 
@@ -146,7 +217,7 @@ function SuperAdminSalesView() {
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
               <div className="px-5 py-3 border-b border-gray-100 flex items-center justify-between">
                 <p className="text-sm font-semibold text-gray-700">
-                  {data.porPersona.length} personas · {data.startDate} → {data.endDate}
+                  {personas.length} personas{hayFiltros ? ` (de ${data.porPersona.length})` : ''} · {data.startDate} → {data.endDate}
                 </p>
                 <p className="text-xs text-gray-400">Ordenado por venta bruta desc</p>
               </div>
@@ -165,7 +236,7 @@ function SuperAdminSalesView() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {data.porPersona.map((r, i) => (
+                    {personas.map((r, i) => (
                       <tr key={r.sapUserId} className={`hover:bg-gray-50 ${r.totalBruta === 0 ? 'opacity-40' : ''}`}>
                         <td className="px-4 py-3 text-center text-xs text-gray-400">{i + 1}</td>
                         <td className="px-4 py-3">
@@ -185,6 +256,7 @@ function SuperAdminSalesView() {
                       </tr>
                     ))}
                   </tbody>
+                  {personas.length === 0 && <tbody><tr><td colSpan={8} className="text-center text-gray-400 py-10">Sin resultados con esos filtros.</td></tr></tbody>}
                   <tfoot className="bg-pink-50">
                     <tr>
                       <td colSpan={4} className="px-4 py-3 font-bold text-pink-800 text-sm">TOTAL</td>
@@ -204,7 +276,7 @@ function SuperAdminSalesView() {
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
               <div className="px-5 py-3 border-b border-gray-100 flex items-center justify-between">
                 <p className="text-sm font-semibold text-gray-700">
-                  {data.porUnidad.length} unidades · {data.startDate} → {data.endDate}
+                  {unidadesF.length} unidades{hayFiltros ? ` (de ${data.porUnidad.length})` : ''} · {data.startDate} → {data.endDate}
                 </p>
                 <p className="text-xs text-gray-400">Ordenado por venta bruta desc</p>
               </div>
@@ -223,7 +295,7 @@ function SuperAdminSalesView() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {data.porUnidad.map((r, i) => (
+                    {unidadesF.map((r, i) => (
                       <tr key={r.unidad} className={`hover:bg-gray-50 ${r.totalBruta === 0 ? 'opacity-40' : ''}`}>
                         <td className="px-4 py-3 text-center">
                           {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : <span className="text-xs text-gray-400">{i + 1}</span>}
@@ -248,9 +320,9 @@ function SuperAdminSalesView() {
                   <tfoot className="bg-pink-50">
                     <tr>
                       <td colSpan={4} className="px-4 py-3 font-bold text-pink-800 text-sm">TOTAL</td>
-                      <td className="px-4 py-3 text-right font-bold text-pink-800">{fmtDOP(data.porUnidad.reduce((s, r) => s + r.totalBruta, 0))}</td>
-                      <td className="px-4 py-3 text-right font-bold text-pink-800">{fmtDOP(data.porUnidad.reduce((s, r) => s + r.totalNeta, 0))}</td>
-                      <td className="px-4 py-3 text-right font-bold text-pink-800">{data.porUnidad.reduce((s, r) => s + r.pedidos, 0)}</td>
+                      <td className="px-4 py-3 text-right font-bold text-pink-800">{fmtDOP(unidadesF.reduce((s, r) => s + r.totalBruta, 0))}</td>
+                      <td className="px-4 py-3 text-right font-bold text-pink-800">{fmtDOP(unidadesF.reduce((s, r) => s + r.totalNeta, 0))}</td>
+                      <td className="px-4 py-3 text-right font-bold text-pink-800">{unidadesF.reduce((s, r) => s + r.pedidos, 0)}</td>
                       <td />
                     </tr>
                   </tfoot>
@@ -274,7 +346,7 @@ export function SalesPage() {
   const { user } = useAuthStore();
 
   // SuperAdmin tiene su propia vista de reporte
-  if (user?.isSuperAdmin) return <SuperAdminSalesView />;
+  if (user?.isSuperAdmin || user?.role === 'empleado') return <SuperAdminSalesView />;
   const [sales, setSales] = useState<Sale[]>([]);
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
@@ -283,10 +355,17 @@ export function SalesPage() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [status, setStatus] = useState('');
+  const [orden, setOrden] = useState('');
+  const [ordenQ, setOrdenQ] = useState('');
+  const [minMonto, setMinMonto] = useState('');
+  const [maxMonto, setMaxMonto] = useState('');
+  const [totalFiltrado, setTotalFiltrado] = useState(0);
   const [page, setPage] = useState(1);
   const limit = 20;
 
-  useEffect(() => { fetchSales(); }, [page, startDate, endDate, status]);
+  // Pequena espera al escribir para no consultar en cada tecla
+  useEffect(() => { const t = setTimeout(() => { setOrdenQ(orden.trim()); setPage(1); }, 350); return () => clearTimeout(t); }, [orden]);
+  useEffect(() => { fetchSales(); }, [page, startDate, endDate, status, ordenQ, minMonto, maxMonto]);
 
   const fetchSales = async () => {
     setIsLoading(true);
@@ -296,10 +375,14 @@ export function SalesPage() {
       if (startDate) params.append('startDate', startDate);
       if (endDate) params.append('endDate', endDate);
       if (status) params.append('status', status);
+      if (ordenQ) params.append('q', ordenQ);
+      if (minMonto) params.append('minAmount', minMonto);
+      if (maxMonto) params.append('maxAmount', maxMonto);
 
       const { data } = await api.get<PaginatedResponse<Sale>>(`/sales?${params}`);
       setSales(data.data);
       setTotal(data.total);
+      setTotalFiltrado(data.totalAmount ?? 0);
     } catch {
       setError('Error cargando compras.');
     } finally {
@@ -308,7 +391,7 @@ export function SalesPage() {
   };
 
   const totalPages = Math.ceil(total / limit);
-  const totalAmount = sales.reduce((sum, s) => s.status !== 'cancelled' ? sum + s.amount : sum, 0);
+  const hayFiltros = !!(startDate || endDate || status || ordenQ || minMonto || maxMonto);
 
   return (
     <Layout>
@@ -355,8 +438,23 @@ export function SalesPage() {
                 <option value="cancelled">Canceladas</option>
               </select>
             </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">N.º de orden</label>
+              <input type="text" value={orden} onChange={(e) => setOrden(e.target.value)} placeholder="Buscar orden..."
+                className="border border-gray-200 rounded-lg px-3 py-2 text-sm w-36 focus:outline-none focus:ring-1 focus:ring-pink-300" />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Monto (RD$)</label>
+              <div className="flex items-center gap-1">
+                <input type="number" min={0} placeholder="Mín" value={minMonto} onChange={(e) => { setMinMonto(e.target.value); setPage(1); }}
+                  className="border border-gray-200 rounded-lg px-2 py-2 text-sm w-24" />
+                <span className="text-gray-300">–</span>
+                <input type="number" min={0} placeholder="Máx" value={maxMonto} onChange={(e) => { setMaxMonto(e.target.value); setPage(1); }}
+                  className="border border-gray-200 rounded-lg px-2 py-2 text-sm w-24" />
+              </div>
+            </div>
             <button
-              onClick={() => { setStartDate(''); setEndDate(''); setStatus(''); setPage(1); }}
+              onClick={() => { setStartDate(''); setEndDate(''); setStatus(''); setOrden(''); setOrdenQ(''); setMinMonto(''); setMaxMonto(''); setPage(1); }}
               className="text-sm text-gray-400 hover:text-gray-600 underline"
             >
               Limpiar filtros
@@ -365,8 +463,8 @@ export function SalesPage() {
             {/* Resumen rápido */}
             <div className="ml-auto flex gap-4">
               <div className="text-right">
-                <p className="text-xs text-gray-500">Total compras página</p>
-                <p className="text-base font-bold text-pink-600">{formatCurrency(totalAmount)}</p>
+                <p className="text-xs text-gray-500">{hayFiltros ? 'Total de lo filtrado' : 'Total compras'}</p>
+                <p className="text-base font-bold text-pink-600">{formatCurrency(totalFiltrado)}</p>
               </div>
               <div className="text-right">
                 <p className="text-xs text-gray-500">Registros</p>
@@ -383,7 +481,7 @@ export function SalesPage() {
               </div>
             ) : sales.length === 0 ? (
               <div className="flex items-center justify-center py-16 text-gray-400">
-                No hay compras en el período seleccionado
+                {hayFiltros ? 'No hay compras con esos filtros.' : 'No hay compras en el período seleccionado'}
               </div>
             ) : (
               <div className="overflow-x-auto">

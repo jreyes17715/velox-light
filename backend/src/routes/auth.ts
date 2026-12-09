@@ -4,6 +4,7 @@ import { prisma } from '../utils/prisma';
 import { AuthRequest } from '../types';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import { getTituloActual } from './rutarosa';
 
 const router = Router();
 
@@ -41,12 +42,18 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     // 2. Buscar usuario local con contraseña propia (superadmin del sistema)
-    const localUser = await prisma.user.findUnique({
-      where: { sapUserId: username },
-      select: { sapUserId: true, localPassword: true },
+    // findFirst insensitive: los usuarios del sistema se crean en minusculas pero se
+    // puede escribir el usuario con cualquier capitalizacion.
+    const localUser = await prisma.user.findFirst({
+      where: { sapUserId: { equals: username.trim(), mode: 'insensitive' }, localPassword: { not: null } },
+      select: { sapUserId: true, localPassword: true, isActive: true },
     });
 
     if (localUser?.localPassword) {
+      if (localUser.isActive === false) {
+        res.status(403).json({ error: 'Tu usuario está desactivado. Contacta al administrador.' });
+        return;
+      }
       const match = await bcrypt.compare(password, localUser.localPassword);
       if (!match) {
         res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
@@ -70,8 +77,13 @@ router.post('/login', async (req: Request, res: Response) => {
 });
 
 // POST /api/auth/me — valida JWT y retorna datos del usuario
-router.post('/me', authenticateJWT, (req: AuthRequest, res: Response) => {
+router.post('/me', authenticateJWT, async (req: AuthRequest, res: Response) => {
   const user = req.user!;
+
+  // Titulo visible de Ruta Rosa (nivel mas alto completado, si tiene) -- se
+  // calcula aca para que el Sidebar lo muestre sin necesitar una llamada
+  // extra. Ver backend/src/routes/rutarosa.ts (NO cambia el role real).
+  const rutaRosaTitulo = (await getTituloActual(user.id))?.titulo ?? null;
 
   res.json({
     userId: user.id,
@@ -81,7 +93,10 @@ router.post('/me', authenticateJWT, (req: AuthRequest, res: Response) => {
     role: user.role,
     unitName: user.unitName,
     isSuperAdmin: user.isSuperAdmin,
+    // Usuarios del sistema (empleados): modulos que puede ver (solo lectura)
+    permissions: user.role === 'empleado' ? (user.permissions ?? []) : [],
     status: user.status,
+    rutaRosaTitulo,
     supervisorId: user.supervisorId,
     subordinates: user.subordinates.map((s) => ({
       id: s.id,

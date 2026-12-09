@@ -10,6 +10,8 @@ import {
   LineChart, Line, CartesianGrid,
 } from 'recharts';
 import { DiqProgressCard, DiqProgress } from '../components/Common/DiqProgressCard';
+import { CumpleanosHoyCard } from '../components/Common/CumpleanosHoyCard';
+import { CalificacionCard } from '../components/Common/CalificacionCard';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -45,8 +47,19 @@ interface OverviewData {
 interface SubordinateData {
   id: string; name: string; sapUserId: string;
   totalSales: number; targetAmount: number; achievementPercent: number; salesCount: number;
+  status?: string | null;
 }
 interface Sale { saleDate: string; amount: number; status: string; }
+
+// Directoras hijas (1era linea) con su produccion acumulada del mes -- solo
+// acumulado, sin detalle de ventas. Ver GET /dashboard/directoras-hijas.
+interface DirectoraHija {
+  sapUserId: string; name: string; unitName: string | null;
+  miembros: number; produccion: number; produccionNeta: number;
+}
+interface DirectorasHijasData {
+  directoras: DirectoraHija[]; total: number; totalNeta: number;
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -263,15 +276,70 @@ function Termometro({ produccion, meta, month, year, label }: { produccion: numb
 // ─── Tabla de Consultoras ─────────────────────────────────────────────────────
 
 function TablaConsultoras({ subordinates }: { subordinates: SubordinateData[] }) {
-  const sorted = [...subordinates].sort((a, b) => b.totalSales - a.totalSales);
+  // Filtros (se combinan entre si). Vacio = sin filtro.
+  const [q, setQ] = useState('');
+  const [fEstado, setFEstado] = useState<'' | 'alcanzada' | 'progreso' | 'bajo'>('');
+  const [fStatus, setFStatus] = useState('');
+  const [fr, setFr] = useState({ cMin: '', cMax: '', aMin: '', aMax: '' });
+  const [verMas, setVerMas] = useState(false);
+  const setR = (k: keyof typeof fr, v: string) => setFr(p => ({ ...p, [k]: v }));
+  const num = (v: string) => (v.trim() === '' ? null : Number(v));
+  const enRango = (v: number, a: string, b: string) => { const lo = num(a), hi = num(b); return (lo === null || v >= lo) && (hi === null || v <= hi); };
+  const hayFiltros = !!(q || fEstado || fStatus || Object.values(fr).some(v => v !== ''));
+  const limpiar = () => { setQ(''); setFEstado(''); setFStatus(''); setFr({ cMin: '', cMax: '', aMin: '', aMax: '' }); };
+  const statusOpts = [...new Set(subordinates.map(s => s.status).filter((x): x is string => !!x))].sort();
+
+  const sorted = subordinates.filter(s =>
+    (!q.trim() || s.name.toLowerCase().includes(q.trim().toLowerCase()) || s.sapUserId.toLowerCase().includes(q.trim().toLowerCase())) &&
+    (!fEstado || (fEstado === 'alcanzada' ? s.achievementPercent >= 100 : fEstado === 'progreso' ? (s.achievementPercent >= 70 && s.achievementPercent < 100) : s.achievementPercent < 70)) &&
+    (!fStatus || (fStatus === '__sin__' ? !s.status : s.status === fStatus)) &&
+    enRango(s.totalSales, fr.cMin, fr.cMax) && enRango(s.achievementPercent, fr.aMin, fr.aMax)
+  ).sort((a, b) => b.totalSales - a.totalSales);
+  const totalFiltrado = sorted.reduce((a, s) => a + s.totalSales, 0);
 
   return (
     <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
-      <div className="px-5 py-3 border-b border-gray-100">
-        <p className="font-semibold text-gray-800 text-sm">
-          <I icon="fa-solid fa-users" className="mr-2 text-pink-500" />
-          Mis Consultoras ({subordinates.length})
-        </p>
+      <div className="px-5 py-3 border-b border-gray-100 space-y-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <p className="font-semibold text-gray-800 text-sm">
+            <I icon="fa-solid fa-users" className="mr-2 text-pink-500" />
+            Mis Consultoras ({hayFiltros ? `${sorted.length} de ${subordinates.length}` : subordinates.length})
+          </p>
+          {hayFiltros && <p className="text-xs text-gray-500">Compras de la selección: <b className="text-pink-700">{fmt(totalFiltrado)}</b></p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="text" value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar consultora..."
+            className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm w-full sm:w-56" />
+          <select value={fEstado} onChange={e => setFEstado(e.target.value as typeof fEstado)} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm" aria-label="Estado">
+            <option value="">Estado: todos</option>
+            <option value="alcanzada">Meta alcanzada</option>
+            <option value="progreso">En progreso</option>
+            <option value="bajo">Bajo meta</option>
+          </select>
+          {statusOpts.length > 0 && (
+            <select value={fStatus} onChange={e => setFStatus(e.target.value)} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm" aria-label="Estatus SAP">
+              <option value="">Estatus SAP: todos</option>
+              {statusOpts.map(st => <option key={st} value={st}>{st}</option>)}
+              <option value="__sin__">Sin estatus</option>
+            </select>
+          )}
+          <button type="button" onClick={() => setVerMas(v => !v)} className="text-sm text-pink-600 hover:underline">{verMas ? 'Menos filtros' : 'Más filtros'}</button>
+          {hayFiltros && <button type="button" onClick={limpiar} className="text-sm text-gray-500 hover:text-gray-700 underline">Borrar filtros</button>}
+        </div>
+        {verMas && (
+          <div className="flex flex-wrap gap-4">
+            {([['Compras (RD$)', 'cMin', 'cMax'], ['Avance (%)', 'aMin', 'aMax']] as const).map(([label, a, b]) => (
+              <div key={a}>
+                <p className="text-xs text-gray-500 mb-1">{label}</p>
+                <div className="flex items-center gap-1.5">
+                  <input type="number" min={0} placeholder="Mín" value={fr[a]} onChange={e => setR(a, e.target.value)} className="w-24 border border-gray-200 rounded-lg px-2 py-1.5 text-sm" />
+                  <span className="text-gray-300">–</span>
+                  <input type="number" min={0} placeholder="Máx" value={fr[b]} onChange={e => setR(b, e.target.value)} className="w-24 border border-gray-200 rounded-lg px-2 py-1.5 text-sm" />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
@@ -319,6 +387,11 @@ function TablaConsultoras({ subordinates }: { subordinates: SubordinateData[] })
             ))}
           </tbody>
         </table>
+        {sorted.length === 0 && (
+          <p className="text-center text-gray-400 text-sm py-8">
+            Sin consultoras con esos filtros. <button type="button" onClick={limpiar} className="text-pink-600 hover:underline">Borrar filtros</button>
+          </p>
+        )}
       </div>
     </div>
   );
@@ -385,6 +458,12 @@ function ConsultoraDashboard() {
         {loading && <LoadingSpinner message="Cargando..." />}
         {error && <ErrorAlert message={error} />}
 
+        {/* Cumpleaños de hoy de mi gente (solo roles con acceso; si no hay, no se muestra) */}
+        <CumpleanosHoyCard />
+
+        {/* Persona calificada: solo aparece si estoy en mis primeros 90 dias */}
+        <CalificacionCard />
+
         {ov && !loading && (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -427,6 +506,17 @@ function DirectoraDashboard() {
   const [error, setError]           = useState<string | null>(null);
   const [tab, setTab]               = useState<'grupo' | 'personal'>('grupo');
   const [diqProgress, setDiqProgress] = useState<DiqProgress | null>(null);
+  const [hijas, setHijas]           = useState<DirectorasHijasData | null>(null);
+  const [hijasQ, setHijasQ]         = useState('');
+
+  // Produccion acumulada de directoras hijas -- solo role='directora'. Falla en
+  // silencio: es un extra, no debe tumbar el dashboard si el endpoint falla.
+  useEffect(() => {
+    if (user?.role !== 'directora') return;
+    api.get<DirectorasHijasData>('/dashboard/directoras-hijas', { params: { month, year } })
+      .then(r => setHijas(r.data))
+      .catch(() => setHijas(null));
+  }, [user?.role, month, year]);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -473,6 +563,9 @@ function DirectoraDashboard() {
 
   const years = Array.from({ length: 4 }, (_, i) => now.getFullYear() - i);
   const ov = overview;
+  const hq = hijasQ.trim().toLowerCase();
+  const hijasFiltradas = (hijas?.directoras ?? []).filter(d =>
+    !hq || d.name.toLowerCase().includes(hq) || (d.unitName ?? '').toLowerCase().includes(hq));
 
   const TABS = [
     { key: 'grupo'    as const, icon: 'fa-solid fa-users',         label: 'Vista Grupo'    },
@@ -505,6 +598,12 @@ function DirectoraDashboard() {
         {loading && <LoadingSpinner message="Cargando dashboard..." />}
         {error && <ErrorAlert message={error} />}
 
+        {/* Cumpleaños de hoy de mi gente (no se muestra si no hay) */}
+        <CumpleanosHoyCard />
+
+        {/* Persona calificada: solo aparece si estoy en mis primeros 90 dias */}
+        <CalificacionCard />
+
         {/* Progreso hacia Directora -- solo para role='diq' (DEC), mismo widget que Mi Perfil */}
         {diqProgress && <DiqProgressCard diq={diqProgress} />}
 
@@ -531,6 +630,37 @@ function DirectoraDashboard() {
                 label="Avance Grupo" value={`${ov.groupAchievementPercent.toFixed(1)}%`}
                 compareLabel="meta grupo:" delta={ov.groupAchievementPercent - 100} />
             </div>
+
+            {/* Produccion de directoras hijas -- solo acumulado, sin detalle de ventas */}
+            {hijas && hijas.directoras.length > 0 && (
+              <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
+                <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                    <I icon="fa-solid fa-sitemap" className="text-pink-500 mr-1.5" />
+                    Producción de directoras / grupos - {MONTHS[month - 1]} {year}
+                  </p>
+                  <p className="text-sm font-bold text-pink-700">
+                    {hijasQ.trim() ? 'Total de la selección' : 'Total'}: {fmt(hijasFiltradas.reduce((a, d) => a + d.produccion, 0))}
+                  </p>
+                </div>
+                {hijas.directoras.length > 3 && (
+                  <input type="text" value={hijasQ} onChange={e => setHijasQ(e.target.value)} placeholder="Buscar directora o unidad..."
+                    className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm w-full sm:w-64 mb-2" />
+                )}
+                {hijasFiltradas.length === 0 && <p className="text-sm text-gray-400 py-3">Sin resultados.</p>}
+                <div className="divide-y divide-gray-100">
+                  {hijasFiltradas.map(d => (
+                    <div key={d.sapUserId} className="flex items-center justify-between gap-3 py-2.5">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-gray-800 truncate">{d.unitName ?? d.name}</p>
+                        <p className="text-xs text-gray-400 truncate">{d.name} &middot; {d.miembros} {d.miembros === 1 ? 'miembro' : 'miembros'}</p>
+                      </div>
+                      <p className="text-sm font-bold text-gray-900 flex-shrink-0">{fmt(d.produccion)}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Tabs */}
             <div className="flex gap-1 bg-gray-100 p-1 rounded-xl w-fit">
@@ -621,11 +751,11 @@ export function DashboardPage() {
 
   useEffect(() => {
     if (!user) return;
-    if (user.isSuperAdmin) navigate('/superadmin', { replace: true });
+    if (user.isSuperAdmin || user.role === 'empleado') navigate('/superadmin', { replace: true });
   }, [user]);
 
   if (!user) return <LoadingSpinner message="Cargando..." />;
-  if (user.isSuperAdmin) return null; // se redirige arriba
+  if (user.isSuperAdmin || user.role === 'empleado') return null; // se redirige arriba
 
   const role = user.role;
   if (role === 'directora' || role === 'diq' || role === 'iniciadora') return <DirectoraDashboard />;

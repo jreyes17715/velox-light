@@ -56,6 +56,14 @@ export async function authenticateJWT(req: AuthRequest, res: Response, next: Nex
       return;
     }
 
+    // Usuario del sistema desactivado: su token deja de servir de inmediato
+    // (los usuarios nunca se eliminan, solo se desactivan).
+    if ((user as any).isActive === false) {
+      logger.warn(`Usuario desactivado intento acceder: ${user.sapUserId}`);
+      res.status(403).json({ error: 'Usuario desactivado' });
+      return;
+    }
+
     // Para iniciadora (y diq, que es una iniciadora en proceso -- ver syncService.ts
     // "role = isDirectora ? 'directora' : isDiq ? 'diq' : isIniciadora ? ...", un
     // usuario 'diq' SIEMPRE es tambien iniciadora): su grupo son sus reclutas

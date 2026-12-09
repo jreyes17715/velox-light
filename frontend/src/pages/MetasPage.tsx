@@ -15,8 +15,15 @@ interface MetasData {
   month:            number;
   year:             number;
   unitGoal:         number;
+  ownGoal:          number;
   totalDistributed: number;
   members:          MetaMember[];
+  // Vista de consultora (solo lectura)
+  soloLectura?:     boolean;
+  miMeta?:          number;
+  produccion?:      number;
+  porcentaje?:      number;
+  asignadaPor?:     string | null;
 }
 
 function fmt(n: number) {
@@ -38,6 +45,7 @@ export function MetasPage() {
   const [inputs,  setInputs]  = useState<Record<string, string>>({});
   const [saving,  setSaving]  = useState(false);
   const [saved,   setSaved]   = useState(false);
+  const [todoAnio, setTodoAnio] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -47,7 +55,7 @@ export function MetasPage() {
       const r = await api.get<MetasData>('/dashboard/metas', { params: { month, year } });
       setData(r.data);
       const init: Record<string, string> = {};
-      r.data.members.forEach(m => {
+      (r.data.members ?? []).forEach(m => {
         init[m.sapUserId] = m.currentTarget > 0 ? String(m.currentTarget) : '';
       });
       setInputs(init);
@@ -71,12 +79,25 @@ export function MetasPage() {
     else setMonth(m => m + 1);
   };
 
+  // Meta que se reparte: la propia (si la definio ella) o, si no, la que asigna el administrador
+  const baseGoal = data ? (data.ownGoal > 0 ? data.ownGoal : data.unitGoal) : 0;
+  const [ownInput, setOwnInput] = useState('');
+  const [savingOwn, setSavingOwn] = useState(false);
+  useEffect(() => { if (data) setOwnInput(data.ownGoal > 0 ? String(data.ownGoal) : ''); }, [data]);
+  const guardarPropia = async () => {
+    setSavingOwn(true); setError(null);
+    try {
+      await api.put('/dashboard/metas/propia', { month, year, amount: parseFloat(ownInput || '0') || 0, todoElAnio: todoAnio });
+      await load();
+    } catch { setError('Error guardando tu meta.'); } finally { setSavingOwn(false); }
+  };
+
   const handleEquitativa = () => {
-    if (!data || data.unitGoal <= 0) return;
+    if (!data || baseGoal <= 0) return;
     const n = data.members.length;
     if (n === 0) return;
-    const porcion = Math.floor(data.unitGoal / n);
-    const resto   = data.unitGoal - porcion * n;
+    const porcion = Math.floor(baseGoal / n);
+    const resto   = baseGoal - porcion * n;
     const next: Record<string, string> = {};
     data.members.forEach((m, i) => {
       next[m.sapUserId] = String(i === 0 ? porcion + resto : porcion);
@@ -93,7 +114,7 @@ export function MetasPage() {
         sapUserId: m.sapUserId,
         amount:    parseFloat(inputs[m.sapUserId] || '0') || 0,
       }));
-      await api.put('/dashboard/metas', { month, year, targets });
+      await api.put('/dashboard/metas', { month, year, targets, todoElAnio: todoAnio });
       setSaved(true);
       await load();
     } catch {
@@ -107,8 +128,8 @@ export function MetasPage() {
     ? data.members.reduce((s, m) => s + (parseFloat(inputs[m.sapUserId] || '0') || 0), 0)
     : 0;
 
-  const pctDistribuido = data && data.unitGoal > 0
-    ? Math.min((totalInputs / data.unitGoal) * 100, 999)
+  const pctDistribuido = data && baseGoal > 0
+    ? Math.min((totalInputs / baseGoal) * 100, 999)
     : 0;
 
   const getBarColor = (pct: number) =>
@@ -145,46 +166,102 @@ export function MetasPage() {
             </div>
           )}
 
-          {!loading && data && (
+          {!loading && data?.soloLectura && (
+            <div className="bg-white rounded-xl border border-pink-200 p-6">
+              <p className="text-xs font-semibold uppercase tracking-wide text-pink-600 mb-1">
+                <i className="fa-solid fa-bullseye mr-1.5" />Mi meta &mdash; {MONTHS[month - 1]} {year}
+              </p>
+              {(data.miMeta ?? 0) > 0 ? (
+                <>
+                  <p className="text-3xl font-bold text-gray-900">{fmt(data.miMeta ?? 0)}</p>
+                  {data.asignadaPor && (
+                    <p className="text-xs text-gray-500 mt-1">Asignada por {data.asignadaPor}</p>
+                  )}
+                  <div className="mt-4">
+                    <div className="w-full bg-gray-100 rounded-full h-2.5">
+                      <div className="h-2.5 rounded-full transition-all duration-500"
+                        style={{ width: `${Math.min(data.porcentaje ?? 0, 100)}%`, backgroundColor: getBarColor(data.porcentaje ?? 0) }} />
+                    </div>
+                    <div className="flex justify-between text-xs mt-1.5">
+                      <span className="text-gray-500">Mi compra del mes: <b className="text-gray-800">{fmt(data.produccion ?? 0)}</b></span>
+                      <span className="font-semibold text-gray-700">{(data.porcentaje ?? 0).toFixed(1)}%</span>
+                    </div>
+                    {(data.produccion ?? 0) < (data.miMeta ?? 0) && (
+                      <p className="text-xs text-gray-400 mt-1">Faltan {fmt((data.miMeta ?? 0) - (data.produccion ?? 0))} para tu meta.</p>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-amber-700 font-medium mt-1">
+                  Aún no tienes una meta asignada para {MONTHS[month - 1]} {year}. Tu directora la define.
+                </p>
+              )}
+            </div>
+          )}
+
+          {!loading && data && !data.soloLectura && (
             <>
-              {/* Meta de Unidad banner */}
-              <div className={`rounded-xl p-5 ${data.unitGoal > 0 ? 'bg-sky-50 border border-sky-200' : 'bg-amber-50 border border-amber-200'}`}>
+              {/* Mi meta propia: la define ella, independiente del administrador */}
+              <div className="rounded-xl p-5 bg-white border border-pink-200">
+                <p className="text-xs font-semibold uppercase tracking-wide text-pink-600 mb-1">
+                  <i className="fa-solid fa-bullseye mr-1.5" />Mi meta de equipo &mdash; la defino yo
+                </p>
+                <p className="text-xs text-gray-500 mb-3">No depende de la meta que asigna el administrador. Si la defines, es la que se reparte abajo.</p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <input type="number" min="0" placeholder="0" value={ownInput} onChange={e => setOwnInput(e.target.value)}
+                    className="w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm text-right focus:outline-none focus:ring-2 focus:ring-pink-300" />
+                  <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                    <input type="checkbox" checked={todoAnio} onChange={e => setTodoAnio(e.target.checked)} />
+                    Repetir en los 12 meses de {year}
+                  </label>
+                  <button onClick={guardarPropia} disabled={savingOwn || (parseFloat(ownInput || '0') || 0) === data.ownGoal}
+                    className="bg-pink-600 hover:bg-pink-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg">
+                    {savingOwn ? 'Guardando...' : 'Guardar mi meta'}
+                  </button>
+                </div>
+                {data.unitGoal > 0 && (
+                  <p className="text-[11px] text-gray-400 mt-2">Meta asignada por el administrador este mes (solo referencia): {fmt(data.unitGoal)}</p>
+                )}
+              </div>
+
+              {/* Meta que se distribuye */}
+              <div className={`rounded-xl p-5 ${baseGoal > 0 ? 'bg-sky-50 border border-sky-200' : 'bg-amber-50 border border-amber-200'}`}>
                 <div className="flex items-start justify-between flex-wrap gap-3">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wide text-sky-600 mb-1">
                       <i className="fa-solid fa-crown mr-1.5 text-yellow-500" />
-                      Meta de Unidad &mdash; asignada por Administrador
+                      {data.ownGoal > 0 ? 'Meta a distribuir \u2014 definida por mí' : 'Meta de Unidad \u2014 asignada por Administrador'}
                     </p>
-                    {data.unitGoal > 0 ? (
-                      <p className="text-3xl font-bold text-gray-900">{fmt(data.unitGoal)}</p>
+                    {baseGoal > 0 ? (
+                      <p className="text-3xl font-bold text-gray-900">{fmt(baseGoal)}</p>
                     ) : (
                       <p className="text-sm text-amber-700 font-medium mt-1">
-                        El administrador aun no ha asignado una meta de unidad para {MONTHS[month - 1]} {year}.
+                        Define tu meta arriba, o espera a que el administrador asigne una, para {MONTHS[month - 1]} {year}.
                       </p>
                     )}
                   </div>
-                  {data.unitGoal > 0 && (
+                  {baseGoal > 0 && (
                     <div className="text-right">
                       <p className="text-xs text-gray-500 mb-0.5">Distribuido</p>
                       <p className="text-lg font-bold text-gray-800">{fmt(totalInputs)}</p>
-                      <p className={`text-xs font-semibold ${totalInputs > data.unitGoal ? 'text-red-600' : 'text-gray-500'}`}>
-                        {totalInputs > data.unitGoal
-                          ? `+${fmt(totalInputs - data.unitGoal)} por encima`
-                          : totalInputs < data.unitGoal
-                          ? `${fmt(data.unitGoal - totalInputs)} pendiente`
+                      <p className={`text-xs font-semibold ${totalInputs > baseGoal ? 'text-red-600' : 'text-gray-500'}`}>
+                        {totalInputs > baseGoal
+                          ? `+${fmt(totalInputs - baseGoal)} por encima`
+                          : totalInputs < baseGoal
+                          ? `${fmt(baseGoal - totalInputs)} pendiente`
                           : 'Distribucion exacta'}
                       </p>
                     </div>
                   )}
                 </div>
-                {data.unitGoal > 0 && (
+                {baseGoal > 0 && (
                   <div className="mt-4">
                     <div className="w-full bg-sky-100 rounded-full h-2.5">
                       <div
                         className="h-2.5 rounded-full transition-all duration-500"
                         style={{
                           width: `${Math.min(pctDistribuido, 100)}%`,
-                          backgroundColor: totalInputs > data.unitGoal ? '#dc2626' : '#0284c7',
+                          backgroundColor: totalInputs > baseGoal ? '#dc2626' : '#0284c7',
                         }}
                       />
                     </div>
@@ -196,7 +273,7 @@ export function MetasPage() {
               </div>
 
               {/* Distribucion */}
-              {data.unitGoal > 0 && (
+              {baseGoal > 0 && (
                 <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-3">
                     <div>
@@ -219,7 +296,7 @@ export function MetasPage() {
                     {data.members.map(m => {
                       const inputVal = inputs[m.sapUserId] ?? '';
                       const amount   = parseFloat(inputVal || '0') || 0;
-                      const pct      = data.unitGoal > 0 ? (amount / data.unitGoal) * 100 : 0;
+                      const pct      = baseGoal > 0 ? (amount / baseGoal) * 100 : 0;
                       return (
                         <div key={m.sapUserId} className="py-3 flex items-center gap-3">
                           <div className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 ${
@@ -271,14 +348,18 @@ export function MetasPage() {
                   <div className="pt-3 border-t border-gray-100 flex items-center justify-between flex-wrap gap-3">
                     <div className="text-sm">
                       <span className="text-gray-500">Total asignado: </span>
-                      <span className={`font-bold ${totalInputs > data.unitGoal ? 'text-red-600' : 'text-gray-800'}`}>
+                      <span className={`font-bold ${totalInputs > baseGoal ? 'text-red-600' : 'text-gray-800'}`}>
                         {fmt(totalInputs)}
                       </span>
-                      {data.unitGoal > 0 && (
-                        <span className="text-gray-400 ml-1">/ {fmt(data.unitGoal)}</span>
+                      {baseGoal > 0 && (
+                        <span className="text-gray-400 ml-1">/ {fmt(baseGoal)}</span>
                       )}
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                        <input type="checkbox" checked={todoAnio} onChange={e => setTodoAnio(e.target.checked)} />
+                        Repetir en los 12 meses de {year}
+                      </label>
                       {saved && (
                         <span className="text-green-600 text-sm font-medium flex items-center gap-1">
                           <i className="fa-solid fa-circle-check" /> Guardado
@@ -317,8 +398,8 @@ export function MetasPage() {
                         </div>
                         <span className="flex-1 text-sm text-gray-700 truncate">{m.name}</span>
                         <span className="text-xs text-gray-400">
-                          {data.unitGoal > 0
-                            ? `${((m.currentTarget / data.unitGoal) * 100).toFixed(1)}%`
+                          {baseGoal > 0
+                            ? `${((m.currentTarget / baseGoal) * 100).toFixed(1)}%`
                             : ''}
                         </span>
                         <span className="text-sm font-semibold text-gray-800 w-32 text-right">

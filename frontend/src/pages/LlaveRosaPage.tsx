@@ -37,7 +37,18 @@ interface LlaveRosaStatus {
   racha: number;
   premio: { tipo: 'auto' | 'efectivo' | null; label: string; definidoPorAdmin: boolean };
   mantenimiento: { status: MantenimientoStatus; proximaEvaluacion: string; montoFaltanteTrimestral: number };
-  historicoMensual: { mes: string; ventaNetaMes: number; ventaNetaAcumulada: number }[];
+  historicoMensual: { mes: string; ventaBrutaMes: number; ventaBrutaAcumulada: number; metaAcumulada: number | null }[];
+  inicio: string | null;
+  progresoAcumulado: {
+    desde: string;
+    mesesTranscurridos: number;
+    metaMensual: number;
+    metaAcumulada: number;
+    actualAcumulado: number;
+    pct: number;
+    faltante: number;
+    fueraDeRango: boolean;
+  } | null;
   badge: Badge;
 }
 
@@ -245,6 +256,23 @@ function MiLlaveRosa() {
   // fase, racha) como si esa fuera la meta objetivo. Ver toggle "Premios por Nivel".
   const [nivelPreview, setNivelPreview] = useState<Nivel | null>(null);
   const firstLoad = useRef(true);
+  // Fecha de inicio del proceso (la ingresa la propia directora)
+  const [fechaInput, setFechaInput]   = useState('');
+  const [editandoInicio, setEditandoInicio] = useState(false);
+  const [savingInicio, setSavingInicio]     = useState(false);
+  const [inicioError, setInicioError]       = useState<string | null>(null);
+  const [reloadKey, setReloadKey]           = useState(0);
+
+  const guardarInicio = async (fecha: string | null) => {
+    setSavingInicio(true); setInicioError(null);
+    try {
+      await api.put('/llaverosa/inicio', { fecha });
+      setEditandoInicio(false);
+      setReloadKey(k => k + 1);
+    } catch (e: any) {
+      setInicioError(e?.response?.data?.error ?? 'No se pudo guardar la fecha');
+    } finally { setSavingInicio(false); }
+  };
 
   useEffect(() => {
     (async () => {
@@ -277,7 +305,7 @@ function MiLlaveRosa() {
         setLoading(false);
       }
     })();
-  }, [nivelPreview]);
+  }, [nivelPreview, reloadKey]);
 
   if (loading) return <div className="text-center py-20 text-gray-400"><I icon="fa-solid fa-spinner fa-spin" className="text-2xl" /></div>;
   if (error || !data) return <div className="text-center py-20 text-gray-400">{error ?? 'Sin datos disponibles.'}</div>;
@@ -379,13 +407,81 @@ function MiLlaveRosa() {
             <MetaCard label="Meta mensual" icon="fa-calendar-day" data={data.metas.mensual}
               extra={`Quedan ${data.diasRestantesMes} ${data.diasRestantesMes === 1 ? 'dia' : 'dias'}`} />
             <MetaCard label="Meta trimestral" icon="fa-calendar-days" data={data.metas.trimestral}
-              extra={`Periodo: ${data.quarterLabel.replace(/^Q\d\s\d{4}\s\(/, '').replace(')', '')} ${data.quarterLabel.match(/\d{4}/)?.[0] ?? ''}`}
+              extra={`Periodo: ${data.quarterLabel.match(/\((.*)\)/)?.[1] ?? data.quarterLabel}`}
               highlight />
             {data.metas.semestral && (
               <MetaCard label="Meta semestral" icon="fa-calendar" data={data.metas.semestral} extra={`Periodo: ${data.semestreLabel}`} />
             )}
           </div>
         </div>
+      </div>
+
+      {/* Inicio del proceso + avance acumulado (meta constante, suma mes a mes) */}
+      <div className="bg-white rounded-2xl border border-gray-100 shadow-md p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide flex items-center gap-1.5">
+              <I icon="fa-solid fa-flag-checkered" className="text-rose-500" />Avance acumulado desde el inicio
+            </p>
+            <p className="text-[11px] text-gray-400 mt-0.5">
+              Tu meta mensual se mantiene constante y se suma mes a mes desde que iniciaste el proceso.
+            </p>
+          </div>
+          {data.inicio && !editandoInicio && (
+            <button type="button"
+              onClick={() => { setFechaInput(data.inicio ?? ''); setEditandoInicio(true); setInicioError(null); }}
+              className="text-xs text-rose-600 hover:text-rose-700 font-semibold">
+              <I icon="fa-solid fa-pen" className="mr-1 text-[10px]" />Cambiar fecha
+            </button>
+          )}
+        </div>
+
+        {(!data.inicio || editandoInicio) ? (
+          <div className="mt-4 flex flex-wrap items-end gap-3">
+            <label className="text-xs text-gray-600 font-medium">
+              ¿Cuándo iniciaste tu proceso?
+              <input type="date" value={fechaInput}
+                max={new Date().toISOString().slice(0, 10)}
+                onChange={e => setFechaInput(e.target.value)}
+                className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-rose-200" />
+            </label>
+            <button type="button" disabled={!fechaInput || savingInicio} onClick={() => guardarInicio(fechaInput)}
+              className="px-4 py-2 rounded-lg bg-rose-600 text-white text-sm font-semibold hover:bg-rose-700 disabled:opacity-50">
+              {savingInicio ? 'Guardando…' : 'Guardar fecha'}
+            </button>
+            {editandoInicio && (
+              <button type="button" onClick={() => { setEditandoInicio(false); setInicioError(null); }}
+                className="px-3 py-2 text-sm text-gray-500 hover:text-gray-700">Cancelar</button>
+            )}
+            {inicioError && <p className="w-full text-xs text-red-600">{inicioError}</p>}
+            {!data.inicio && (
+              <p className="w-full text-[11px] text-gray-400">
+                Con tu fecha de inicio calculamos cuánto llevas acumulado frente a tu meta y ajustamos el histórico de abajo.
+              </p>
+            )}
+          </div>
+        ) : data.progresoAcumulado && (
+          <div className="mt-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <p className="text-3xl font-extrabold text-rose-600">{Math.min(data.progresoAcumulado.pct, 999)}%</p>
+              <p className="text-sm text-gray-500">
+                {fmt(data.progresoAcumulado.actualAcumulado)} de {fmt(data.progresoAcumulado.metaAcumulada)} (meta semestral)
+              </p>
+            </div>
+            <div className="mt-2"><ProgressBar percent={data.progresoAcumulado.pct} thick /></div>
+            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div><p className="text-gray-400">Inicio</p><p className="font-semibold text-gray-800">{data.progresoAcumulado.desde.split('-').reverse().join('/')}</p></div>
+              <div><p className="text-gray-400">Meses acumulados</p><p className="font-semibold text-gray-800">{data.progresoAcumulado.mesesTranscurridos}</p></div>
+              <div><p className="text-gray-400">Meta mensual (constante)</p><p className="font-semibold text-gray-800">{fmt(data.progresoAcumulado.metaMensual)}</p></div>
+              <div><p className="text-gray-400">Falta para la meta semestral</p><p className="font-semibold text-gray-800">{data.progresoAcumulado.faltante > 0 ? fmt(data.progresoAcumulado.faltante) : '¡Al día!'}</p></div>
+            </div>
+            {data.progresoAcumulado.fueraDeRango && (
+              <p className="mt-2 text-[11px] text-amber-600">
+                Tu fecha de inicio es anterior al historial disponible (~2 años); el acumulado se cuenta desde el primer mes disponible.
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Racha / Premio / Mantenimiento / Monto Faltante + Premios por nivel */}
@@ -493,7 +589,12 @@ function MiLlaveRosa() {
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         <div className="lg:col-span-3 bg-white rounded-2xl border border-gray-100 shadow-md p-5">
           <div className="flex items-center justify-between mb-4">
-            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Histórico de Venta Neta</p>
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+              Histórico de Venta Bruta
+              {data.progresoAcumulado && data.historicoMensual.length > 0 && (
+                <span className="text-gray-400 font-normal normal-case"> · desde {data.historicoMensual[0].mes}</span>
+              )}
+            </p>
             <select value={chartMode} onChange={e => setChartMode(e.target.value as 'acumulado' | 'mensual')}
               className="border border-gray-200 rounded-lg text-xs px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-rose-200">
               <option value="acumulado">Acumulado</option>
@@ -507,11 +608,25 @@ function MiLlaveRosa() {
               <YAxis tick={{ fontSize: 10, fill: '#9ca3af' }} axisLine={false} tickLine={false}
                 tickFormatter={(v: number) => v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : `${Math.round(v / 1000)}K`} />
               <Tooltip formatter={(v: number) => fmt(v)} contentStyle={{ fontSize: 11, borderRadius: 8 }} />
-              <Line type="monotone" dataKey={chartMode === 'acumulado' ? 'ventaNetaAcumulada' : 'ventaNetaMes'}
-                name={chartMode === 'acumulado' ? 'Venta neta acumulada (RD$)' : 'Venta neta del mes (RD$)'}
+              <Line type="monotone" dataKey={chartMode === 'acumulado' ? 'ventaBrutaAcumulada' : 'ventaBrutaMes'}
+                name={chartMode === 'acumulado' ? 'Venta bruta acumulada (RD$)' : 'Venta bruta del mes (RD$)'}
                 stroke="#db2777" strokeWidth={2.5} dot={{ r: 3, fill: '#db2777' }} />
+              {data.progresoAcumulado && chartMode === 'acumulado' && (
+                <Line type="monotone" dataKey="metaAcumulada" name="Meta acumulada (RD$)"
+                  stroke="#9ca3af" strokeWidth={2} strokeDasharray="5 4" dot={false} />
+              )}
             </LineChart>
           </ResponsiveContainer>
+          {data.historicoMensual.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-gray-500">
+                Total acumulado · {data.historicoMensual.length} {data.historicoMensual.length === 1 ? 'mes' : 'meses'}
+              </span>
+              <span className="font-bold text-gray-900">
+                {fmt(data.historicoMensual[data.historicoMensual.length - 1].ventaBrutaAcumulada)}
+              </span>
+            </div>
+          )}
         </div>
 
         <div id="reglas-mantenimiento" className="bg-white rounded-2xl border border-gray-100 shadow-md p-5 space-y-3">
@@ -821,6 +936,8 @@ export default function LlaveRosaPage() {
       <div className="p-4 sm:p-6">
         {user?.isSuperAdmin ? (
           <LlaveRosaRanking />
+        ) : user?.role === 'empleado' ? (
+          <div className="relative"><div className="mb-3 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2"><i className="fa-solid fa-eye mr-1.5" aria-hidden="true" />Modo solo lectura</div><div className="pointer-events-none select-none"><LlaveRosaRanking /></div></div>
         ) : user?.role === 'directora' ? (
           <MiLlaveRosa />
         ) : (

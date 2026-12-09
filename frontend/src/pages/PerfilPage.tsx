@@ -4,11 +4,15 @@ import { Layout } from '../components/Layout/Layout';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import api from '../utils/api';
 import { DiqProgressCard, DiqProgress } from '../components/Common/DiqProgressCard';
+import { BonosDirectoraCard } from '../components/Common/BonosDirectoraCard';
+import { CalificacionCard } from '../components/Common/CalificacionCard';
 import { LoadingSpinner } from '../components/Common/LoadingSpinner';
 import { ErrorAlert } from '../components/Common/ErrorAlert';
 import { StatusBadge } from '../components/Common/StatusBadge';
 import { Sale, PaginatedResponse } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
+import { puedeVerCumpleanos } from '../utils/cumpleanos';
+import { NotifItem, estiloDe } from '../utils/notificaciones';
 
 // ─── Tipos ────────────────────────────────────────────────
 
@@ -212,6 +216,77 @@ function VentasTab({ targetUserId }: { targetUserId: string }) {
   );
 }
 
+// ─── Historial de notificaciones ────────────────────────────
+const TIPO_LABEL: Record<string, string> = {
+  meta_personal: 'Meta personal', meta_unidad: 'Meta de unidad', llave_mensual: 'Llave Rosa mensual',
+  llave_trimestral: 'Llave Rosa trimestral', dec_calificada: 'DEC calificada', estrella: 'Consultora Estrella',
+  marketing_recordatorio: 'Recordatorio CRM', aviso: 'Aviso', cumpleanos: 'Cumpleaños',
+};
+
+function NotificacionesTab({ ownerId }: { ownerId: string }) {
+  const [rows, setRows] = useState<NotifItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [tipo, setTipo] = useState('');
+  const [tipos, setTipos] = useState<{ tipo: string; count: number }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const limit = 20;
+
+  useEffect(() => { setPage(1); }, [tipo, ownerId]);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    api.get('/notificaciones/historial', { params: { userId: ownerId, tipo: tipo || undefined, page, limit } })
+      .then(r => { if (!cancelled) { setRows(r.data.data); setTotal(r.data.total); setTipos(r.data.tipos); setError(null); } })
+      .catch(e => { if (!cancelled) setError(e?.response?.data?.error ?? 'No se pudo cargar el historial'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [ownerId, tipo, page]);
+
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const fecha = (iso: string) => new Date(iso).toLocaleString('es-DO', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <select value={tipo} onChange={e => setTipo(e.target.value)} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm">
+          <option value="">Todos los tipos</option>
+          {tipos.map(t => <option key={t.tipo} value={t.tipo}>{TIPO_LABEL[t.tipo] ?? t.tipo} ({t.count})</option>)}
+        </select>
+        <span className="text-xs text-gray-400">{total} notificaciones</span>
+      </div>
+      {error && <p className="text-sm text-red-600">{error}</p>}
+      <div className="bg-white rounded-xl border border-gray-200 divide-y divide-gray-100">
+        {loading && <p className="p-8 text-center text-sm text-gray-400"><I icon="fa-solid fa-spinner fa-spin" /></p>}
+        {!loading && rows.length === 0 && <p className="p-8 text-center text-sm text-gray-400">Sin notificaciones.</p>}
+        {!loading && rows.map(n => {
+          const st = estiloDe(n.tipo);
+          return (
+            <div key={n.id} className="flex items-start gap-3 px-4 py-3">
+              <div className={`w-9 h-9 rounded-full ${st.bg} flex items-center justify-center flex-shrink-0`}><I icon={st.icon} className={`${st.color} text-sm`} /></div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-gray-800">{n.titulo}
+                  {!n.leida && <span className="ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-pink-100 text-pink-700">Sin leer</span>}
+                </p>
+                <p className="text-xs text-gray-500 whitespace-pre-wrap">{n.mensaje}</p>
+                <p className="text-[11px] text-gray-400 mt-0.5">{TIPO_LABEL[n.tipo] ?? n.tipo} · {fecha(n.createdAt)}</p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {pages > 1 && (
+        <div className="flex items-center justify-center gap-3 text-sm">
+          <button type="button" disabled={page <= 1} onClick={() => setPage(p => p - 1)} className="px-3 py-1 rounded border border-gray-200 disabled:opacity-40">Anterior</button>
+          <span className="text-gray-500">{page} / {pages}</span>
+          <button type="button" disabled={page >= pages} onClick={() => setPage(p => p + 1)} className="px-3 py-1 rounded border border-gray-200 disabled:opacity-40">Siguiente</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Pagina ────────────────────────────────────────────────
 
 export default function PerfilPage() {
@@ -220,7 +295,7 @@ export default function PerfilPage() {
   const [data, setData]       = useState<ProfileData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
-  const [tab, setTab]         = useState<'resumen' | 'ventas' | 'nc'>('resumen');
+  const [tab, setTab]         = useState<'resumen' | 'ventas' | 'nc' | 'alertas'>('resumen');
   const [ncFilter, setNcFilter] = useState('');
 
   useEffect(() => {
@@ -257,6 +332,7 @@ export default function PerfilPage() {
     { key: 'resumen' as const, icon: 'fa-solid fa-chart-simple', label: 'Resumen' },
     { key: 'ventas'  as const, icon: 'fa-solid fa-bag-shopping', label: 'Compras y Producción' },
     { key: 'nc'      as const, icon: 'fa-solid fa-file-circle-minus', label: `Notas de Credito (${creditNotes.length})` },
+    { key: 'alertas' as const, icon: 'fa-solid fa-bell', label: 'Notificaciones' },
   ];
 
   return (
@@ -301,10 +377,23 @@ export default function PerfilPage() {
             </div>
             <p className="text-xs text-gray-400 mt-1">ID SAP: {user.sapUserId}{user.email ? ` · ${user.email}` : ''}</p>
           </div>
+          {/* Acceso al modulo Cumpleaños desde el perfil propio (Directora, Iniciadora, DEC, Super Admin) */}
+          {!userId && puedeVerCumpleanos(user) && (
+            <button type="button" onClick={() => navigate('/cumpleanos')}
+              className="flex-shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-pink-50 text-pink-700 text-sm font-semibold hover:bg-pink-100 transition-colors">
+              <I icon="fa-solid fa-cake-candles" />Cumpleaños de mi equipo
+            </button>
+          )}
         </div>
+
+        {/* Persona calificada (nuevas: 90 dias / RD$40,000 brutos Seccion 1). Se oculta si no aplica. */}
+        <CalificacionCard userId={userId ? user.id : undefined} />
 
         {/* Progreso DIQ */}
         {diq && <DiqProgressCard diq={diq} />}
+
+        {/* Bonos incentivos: solo perfiles de directora */}
+        {user.role === 'directora' && !user.isSuperAdmin && <BonosDirectoraCard directoraId={user.id} esPropio={!userId} />}
 
         {/* Stats del mes */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -459,6 +548,7 @@ export default function PerfilPage() {
 
         {/* ── Tab: Ventas y Producción ── */}
         {tab === 'ventas' && <VentasTab targetUserId={user.sapUserId} />}
+        {tab === 'alertas' && <NotificacionesTab ownerId={user.id} />}
 
         {/* ── Tab: Notas de Credito ── */}
         {tab === 'nc' && (

@@ -16,6 +16,14 @@ model User {
   unitName     String?  // Nombre de la unidad (solo directoras)
   isSuperAdmin  Boolean  @default(false)
   localPassword String?  // Hash bcrypt — solo para usuarios del sistema (no SAP)
+  // Usuarios del sistema / empleados (16-oct-2026): role 'empleado', con login propio
+  // (localPassword) y permisos de SOLO LECTURA por modulo (pestañas del Super Admin).
+  // Nunca se eliminan: solo se desactivan (isActive=false bloquea login y token).
+  isActive      Boolean  @default(true)
+  permissions   String[] @default([])
+  // Fecha de alta del socio de negocio en SAP (CreateDate). Sirve para saber quien es "nueva"
+  // en los bonos de directoras (reclutamiento / crecimiento de unidad).
+  sapCreateDate DateTime?
   status       String?  // U_Status de SAP: A1/A2/A3/B1/B2/B3/T1/T2/T3 (informativo)
 
   // Jerarquía directora → consultoras / directora → directora madre
@@ -29,7 +37,35 @@ model User {
   iniciadora   User?    @relation("Iniciadora", fields: [inciadoraId], references: [id])
   reclutas     User[]   @relation("Iniciadora")
 
-  sales        Sale[]
+  // Arbol manual de directoras (Super Admin, 06-oct-2026): directora madre
+  // asignada a mano para una directora "hija". Si viene seteado, REEMPLAZA lo
+  // que diga SAP (supervisorId / U_CodIni) solo en las vistas informativas
+  // (tarjeta "Produccion de directoras / grupos"). NO lo usa commissionService.
+  madreManualId String?
+  madreManual   User?   @relation("MadreManual", fields: [madreManualId], references: [id], onDelete: SetNull)
+  hijasManual   User[]  @relation("MadreManual")
+
+  // Llave Rosa: fecha en que la directora inicio su proceso (la ingresa ella
+  // misma desde la pagina Llave Rosa). Con ella el avance se acumula mes a mes
+  // desde esa fecha. Va en BD y no en llaveRosaConfig.json porque Railway
+  // borra los JSON de data/ en cada deploy.
+  llaveRosaInicio DateTime?
+
+  // Cumpleaños real (modulo Cumpleaños, 12-oct-2026). Solo importan mes y dia;
+  // se guarda a mediodia UTC para que la zona horaria no corra el dia. Viene de
+  // SAP cuando se confirme el campo (ver BIRTHDAY_SAP_FIELD en sapService.ts) o
+  // lo carga a mano el Super Admin.
+  birthDate DateTime?
+
+  // Sistema de alertas/notificaciones (12-oct-2026)
+  notifications Notification[]
+
+  // Modulo Mi Marketing (12-oct-2026): bitacora personal de compradoras
+  marketingContacts       MarketingContact[] @relation("MarketingOwner")
+  marketingAsLinkedTarget MarketingContact[] @relation("MarketingLinked")
+
+  sales       Sale[]
+  selfTargets       SelfTarget[]
   targets      Target[]
   creditNotes  CreditNote[]
   unitTargets  UnitTarget[] // metas de unidad asignadas a esta directora (ver modelo UnitTarget)
@@ -41,10 +77,129 @@ model User {
   diqAsCandidate DIQ?    @relation("DIQCandidate")
   diqsRegistered DIQ[]   @relation("DIQRegisteredBy")
 
+  // Ruta Rosa relations
+  rutaRosaNombramientos RutaRosaNombramiento[] @relation("RutaRosaCandidata")
+  rutaRosaOtorgados     RutaRosaNombramiento[] @relation("RutaRosaOtorgadoPor")
+
   @@index([sapUserId])
   @@index([supervisorId])
   @@index([inciadoraId])
+  @@index([madreManualId])
   @@map("users")
+}
+
+// ─── Sistema de alertas / notificaciones (12-oct-2026) ───────────────────────
+// Una fila por usuario y evento. dedupeKey + userId es unico: el generador
+// automatico corre cada ~15 min y asi un mismo evento (ej. "meta de octubre
+// alcanzada") se notifica UNA sola vez. popup = ademas de la campanita se
+// muestra una ventana de celebracion (una vez, ver popupShownAt).
+model Notification {
+  id             String    @id @default(cuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tipo           String    // meta_personal | meta_unidad | llave_mensual | llave_trimestral | dec_calificada | estrella | aviso
+  titulo         String
+  mensaje        String
+  popup          Boolean   @default(false)
+  dedupeKey      String
+  announcementId String?
+  readAt         DateTime?
+  popupShownAt   DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+// Configuracion editable por el Super Admin de cada tipo automatico (activo,
+// popup, titulo, mensaje con {variables}). En BD y no en un JSON porque Railway
+// borra backend/data/ en cada deploy. Sin fila = valores por defecto del codigo.
+model NotificationSetting {
+  tipo      String   @id
+  enabled   Boolean  @default(true)
+  popup     Boolean  @default(false)
+  titulo    String
+  mensaje   String
+  updatedAt DateTime @updatedAt
+
+  @@map("notification_settings")
+}
+
+// Aviso manual enviado por el Super Admin (historial). Cada destinatario recibe
+// una Notification con dedupeKey "aviso:<id>".
+model Announcement {
+  id             String   @id @default(cuid())
+  titulo         String
+  mensaje        String
+  popup          Boolean  @default(false)
+  audienciaTipo  String   // todos | rol | unidad | persona
+  audienciaValor String?  // rol | id de la directora | sapUserId
+  audienciaLabel String?  // texto legible para el historial
+  recipients     Int      @default(0)
+  createdById    String
+  createdAt      DateTime @default(now())
+
+  @@map("announcements")
+}
+
+// ─── Mi Marketing (12-oct-2026) ──────────────────────────────────────────────
+// Bitacora PERSONAL de compradoras de cada usuario. Son datos privados de la
+// duena (ownerId); NO se sincronizan a SAP. Un contacto puede ser una persona
+// externa a SAP (linkedUserId null) o un miembro del equipo SAP de la duena al
+// que quiere darle seguimiento propio (linkedUserId = ese User.id).
+model MarketingContact {
+  id                  String   @id @default(cuid())
+  ownerId             String
+  owner               User     @relation("MarketingOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  linkedUserId        String?
+  linkedUser          User?    @relation("MarketingLinked", fields: [linkedUserId], references: [id], onDelete: SetNull)
+
+  nombre              String
+  telefono            String?
+  email               String?
+  notas               String?
+  estado              String   @default("atraccion") // etapa del embudo: atraccion | interes | asesoria | demostracion | compra | fidelizacion
+
+  // Recordatorio vigente (un solo "proximo seguimiento" por persona). Cuando
+  // llega la fecha el cron genera una Notification para la duena.
+  proximoSeguimiento  DateTime?
+  seguimientoMotivo   String?
+
+  ultimaCompra        DateTime?
+  ultimoContacto      DateTime?
+
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  entries             MarketingEntry[]
+
+  @@unique([ownerId, linkedUserId])
+  @@index([ownerId])
+  @@index([proximoSeguimiento])
+  @@map("marketing_contacts")
+}
+
+// Una linea de la bitacora de una persona
+model MarketingEntry {
+  id         String   @id @default(cuid())
+  contactId  String
+  contact    MarketingContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  ownerId    String
+
+  tipo       String   // compra | llamada | no_contesto | whatsapp | visita | nota
+  nota       String?
+  producto   String?  // resumen de lo que compro (texto; si vienen `items` de SAP se arma solo)
+  items      Json?    // [{ codigo, nombre, cantidad }] productos elegidos del catalogo SAP
+  cantidad   Int?
+  monto      Decimal? @db.Decimal(18, 2)
+  fecha      DateTime @default(now()) // cuando ocurrio
+  createdAt  DateTime @default(now())
+
+  @@index([contactId, fecha])
+  @@index([ownerId])
+  @@map("marketing_entries")
 }
 
 // Candidata a Directora en Calificación (DIQ)
@@ -84,6 +239,45 @@ model DIQ {
   @@map("diqs")
 }
 
+// ============================================================================
+// RUTA ROSA -- Carrera Mary Kay oficial (16 niveles, folleto "Trayectoria
+// Profesional y Compensaciones" de la Distribuidora, ed. dic-2025). REDISEÑADO
+// 23-sep-2026: ya NO es un sistema de metas configurables por el admin --
+// los 16 niveles son fijos y su definicion vive hardcodeada en
+// backend/src/routes/rutarosa.ts (CARRERA_NIVELES), igual que los tiers de
+// comisiones en commissionService.ts. Los niveles 1-12 se CALCULAN
+// automaticamente para cada persona a partir de datos reales (activa,
+// asociadas activas personales, cantidad de directoras descendientes de
+// 1era linea, rol DIQ/directora) -- no requieren ninguna fila en la base de
+// datos. Los niveles 13-16 (Directora Nacional NIQ/NSD y sus tiers) son a
+// discrecion de un comite segun el folleto, asi que quedan como NOMBRAMIENTO
+// MANUAL que solo el Super Admin puede otorgar/revocar -- esta es la unica
+// parte que SI necesita tabla propia.
+// ============================================================================
+
+model RutaRosaNombramiento {
+  id            String    @id @default(cuid())
+
+  userId        String
+  user          User      @relation("RutaRosaCandidata", fields: [userId], references: [id])
+
+  nivel         Int                           // 13 (NIQ), 14, 15 o 16 -- ver CARRERA_NIVELES
+  otorgadoPorId String
+  otorgadoPor   User      @relation("RutaRosaOtorgadoPor", fields: [otorgadoPorId], references: [id])
+
+  fecha         DateTime  @default(now())
+  notas         String?
+
+  revocado      Boolean   @default(false)
+  revocadoAt    DateTime?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("ruta_rosa_nombramientos")
+}
+
 model Sale {
   id         String   @id @default(cuid())
   sapOrderId String   @unique
@@ -103,6 +297,14 @@ model Sale {
   // Ver POST /api/admin/invoices/manual. sapOrderId de estas filas se guarda
   // prefijado "INV-<DocEntry>" para no chocar con el DocEntry de una Orden.
   isManualInvoice Boolean @default(false)
+
+  // Fecha corregida a mano (30-nov-2026): pedido confirmado un dia pero facturado
+  // en SAP con otra fecha (cierre de mes). saleDate sigue siendo la fecha efectiva
+  // que leen todas las vistas; si saleDateManual es true el sync NO la pisa y
+  // saleDateOriginal guarda la fecha que venia de SAP para poder deshacer.
+  saleDateManual   Boolean   @default(false)
+  saleDateOriginal DateTime?
+  saleDateNote     String?
 
   @@index([userId])
   @@index([saleDate])
@@ -152,6 +354,41 @@ model UnitTarget {
 }
 
 
+// Meta de Aroma (16-oct-2026): meta PROPIA de la distribuidora (Aroma del Rosal),
+// campo interno que solo ve/edita el Super Admin. Es independiente de la suma de
+// las metas de unidad de las directoras (UnitTarget). No se muestra a directoras.
+model AromaTarget {
+  id           String   @id @default(cuid())
+  month        Int
+  year         Int
+  targetAmount Decimal  @db.Decimal(18, 2)
+  currency     String   @default("DOP")
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([month, year])
+  @@map("aroma_targets")
+}
+
+// Meta PROPIA de equipo (19-nov-2026): la define la propia directora / iniciadora / DEC desde
+// su pantalla Metas, independiente de la meta de unidad que asigna el Super Admin (UnitTarget).
+model SelfTarget {
+  id           String   @id @default(cuid())
+  userId       String               // sapUserId de quien la define
+  user         User     @relation(fields: [userId], references: [sapUserId])
+  month        Int
+  year         Int
+  targetAmount Decimal  @db.Decimal(18, 2)
+  currency     String   @default("DOP")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([userId, month, year])
+  @@index([userId])
+  @@map("self_targets")
+}
+
 // Nota de credito (sincronizada de SAP)
 model CreditNote {
   id          String   @id @default(cuid())
@@ -168,6 +405,16 @@ model CreditNote {
   ncfNC       String?  // U_NCF_NC (NCF de esta NC)
   cancelled   Boolean  @default(false)
   syncedAt    DateTime @default(now())
+
+  // Exclusion manual (Opcion B, 30-sep-2026): SAC a veces confirma que una
+  // nota de credito NO debe contar para produccion aunque en SAP siga activa
+  // (ej. duplicado entre NCF manual y e-CF, o nota mal fechada). Como el sync
+  // siempre refresca `cancelled` desde SAP, no podiamos usar ese campo para
+  // esto -- se pisaria en el proximo sync. Este flag es independiente y el
+  // sync nunca lo toca.
+  excluidoManual     Boolean   @default(false)
+  excluidoManualNota String?
+  excluidoManualAt   DateTime?
 
   @@index([userId])
   @@index([docDate])
@@ -186,4 +433,19 @@ model SyncLog {
   @@index([syncType])
   @@index([startedAt])
   @@map("sync_logs")
+}
+
+// Catalogo de productos para el CRM (nov-2026). Copia local de SAP /Items con el
+// precio de la lista 1 (ya incluye ITBIS). Se refresca solo por cron; el buscador
+// del CRM lee de aqui y no de SAP.
+model Producto {
+  codigo    String   @id
+  nombre    String
+  precio    Decimal? @db.Decimal(18, 2)
+  activo    Boolean  @default(true)
+  syncedAt  DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([nombre])
+  @@map("productos")
 }
